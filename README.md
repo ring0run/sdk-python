@@ -13,7 +13,7 @@ If you are using an AI coding agent with this repository, point it to [`AGENTS.m
 ## Highlights
 
 - **Zero third-party runtime dependencies:** Runs anywhere Python 3.10+ is available.
-- **Production defaults built in:** Automatically targets `https://api.ring0.run` and `https://on.ring0.run` unless overridden via arguments or `RING0_API_URL` / `RING0_EDGE_URL`.
+- **Zero-config cloud endpoint:** Connects directly to `ring0.run` with only `RING0_API_KEY`.
 - **Typed dataclasses and errors:** All payloads deserialize into typed `dataclass` models, and non-2xx responses raise `Ring0Error` with HTTP `status` and API error `code`.
 
 ## Installation

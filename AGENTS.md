@@ -9,7 +9,6 @@ Zero-dependency typed Python 3.10+ SDK (`ring0-sdk`) for provisioning and contro
 
 ## Environment
 - Required: `RING0_API_KEY`
-- Optional overrides: `RING0_API_URL` (defaults to `https://api.ring0.run`) and `RING0_EDGE_URL` (defaults to `https://on.ring0.run`)
 
 ## Local Verification
 ```bash
