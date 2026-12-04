@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ring0-sdk"
+version = "0.1.0"
+description = "Zero-dependency typed Python 3.10+ SDK for the ring0.run microVM Control Plane API."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ring0.run" }]
+keywords = ["ring0", "sandbox", "microvm", "ai-agents", "bare-metal", "sdk"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://ring0.run"
+Repository = "https://github.com/ring0run/sdk-python"
+Documentation = "https://ring0.run/docs"
+
+[tool.setuptools.packages.find]
+include = ["ring0_sdk*"]

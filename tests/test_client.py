@@ -1,0 +1,943 @@
+"""Unit tests for ring0-sdk against a local http.server mock of the Control Plane API."""
+
+from __future__ import annotations
+
+import base64
+import json
+import pathlib
+import sys
+import threading
+import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+# Ensure package root is importable without requiring `pip install -e`
+PACKAGE_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(PACKAGE_ROOT) not in sys.path:
+    sys.path.insert(0, str(PACKAGE_ROOT))
+
+from ring0_sdk import (  # noqa: E402
+    DEFAULT_API_URL,
+    DEFAULT_EDGE_URL,
+    ApprovalRule,
+    BudgetRule,
+    CredentialRule,
+    NetworkPolicy,
+    Ring0Client,
+    Ring0Error,
+)
+
+VALID_KEY = "ring0_py_test_key"
+PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBPVP8 "
+
+
+def _sample_sandbox(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "id": "sbx-py12345678",
+        "name": "py-agent",
+        "size": "default",
+        "region": "us-east",
+        "state": "running",
+        "nested_kvm": False,
+        "generation": 1,
+        "node_id": "node-us-east-1",
+        "guest_ip": "198.51.100.10",
+        "ssh_command": "ring0 ssh sbx-py12345678",
+        "preview_base_url": "https://on.ring0.run/s/sbx-py12345678",
+        "idle_hibernate_secs": 600,
+        "hard_ttl_secs": 86400,
+        "last_state_change_unix": 1700000000,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+    base.update(overrides)
+    return base
+
+
+class _MockRing0Server(ThreadingHTTPServer):
+    def __init__(self) -> None:
+        self.recorded: list[dict[str, Any]] = []
+        super().__init__(("127.0.0.1", 0), _MockRing0Handler)
+
+
+class _MockRing0Handler(BaseHTTPRequestHandler):
+    server: _MockRing0Server  # type: ignore[assignment]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status: int, data: Any) -> None:
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_bytes(self, status: int, content_type: str, data: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw_body = self.rfile.read(length) if length > 0 else b""
+        body_json = json.loads(raw_body.decode("utf-8")) if raw_body else None
+
+        self.server.recorded.append(
+            {
+                "method": method,
+                "path": self.path,
+                "headers": {k.lower(): v for k, v in self.headers.items()},
+                "body": body_json,
+            }
+        )
+
+        parsed = urllib.parse.urlparse(self.path)
+        pathname = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if method == "GET" and pathname == "/api/v1/health":
+            return self._send_json(200, {"status": "ok", "service": "ring0-api", "version": "0.1.0"})
+
+        if self.headers.get("Authorization") != f"Bearer {VALID_KEY}":
+            return self._send_json(
+                401,
+                {
+                    "error": "unauthorized",
+                    "message": "missing or invalid Authorization: Bearer token",
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes":
+            if body_json and body_json.get("name") == "broke":
+                return self._send_json(
+                    402,
+                    {"error": "insufficient_credits", "message": "credit balance exhausted"},
+                )
+            return self._send_json(
+                201,
+                _sample_sandbox(
+                    name=(body_json or {}).get("name", "py-agent"),
+                    size=(body_json or {}).get("size", "default"),
+                    nested_kvm=bool((body_json or {}).get("nested_kvm", False)),
+                ),
+            )
+
+        if method == "GET" and pathname == "/api/v1/sandboxes":
+            return self._send_json(200, [_sample_sandbox()])
+
+        if method == "GET" and pathname == "/api/v1/sandboxes/missing":
+            return self._send_json(404, {"error": "not_found", "message": "sandbox 'missing' not found"})
+
+        if method == "GET" and pathname == "/api/v1/sandboxes/sbx-1":
+            return self._send_json(200, _sample_sandbox(id="sbx-1"))
+
+        if method == "PATCH" and pathname == "/api/v1/sandboxes/sbx-1":
+            return self._send_json(
+                200,
+                _sample_sandbox(
+                    id="sbx-1",
+                    name=(body_json or {}).get("name", "py-agent"),
+                    idle_hibernate_secs=(body_json or {}).get("idle_hibernate_secs", 600),
+                    hard_ttl_secs=(body_json or {}).get("hard_ttl_secs", 86400),
+                ),
+            )
+
+        if method == "DELETE" and pathname == "/api/v1/sandboxes/sbx-1":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/hibernate":
+            return self._send_json(
+                200,
+                {
+                    "sandbox": _sample_sandbox(id="sbx-1", state="hibernated"),
+                    "snapshot_id": "snap-hib-py",
+                    "snapshot_ms": 380,
+                    "local_nvme_mib": 290,
+                    "r2_zstd_mib": 120 if (body_json or {}).get("upload_to_r2") else 0,
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/wake":
+            return self._send_json(
+                200,
+                {
+                    "sandbox": _sample_sandbox(id="sbx-1", state="running", generation=2),
+                    "wake_ms": 344,
+                    "generation": 2,
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/fork":
+            return self._send_json(
+                201,
+                _sample_sandbox(
+                    id="sbx-fork-py",
+                    name=(body_json or {}).get("name", "forked"),
+                    generation=2,
+                ),
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/stop":
+            return self._send_json(
+                200,
+                {
+                    "sandbox": _sample_sandbox(id="sbx-1", state="stopped"),
+                    "snapshot_id": "snap-final-py" if (body_json or {}).get("take_final_snapshot") else "",
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/commands":
+            return self._send_json(
+                200,
+                {
+                    "exit_code": 0,
+                    "stdout": f"ran: {body_json['cmd']}\n",
+                    "stderr": "",
+                    "duration_ms": 11,
+                    "truncated": False,
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/sandboxes/sbx-1/files":
+            fpath = qs["path"][0]
+            content = f"data:{fpath}".encode("utf-8")
+            if "application/octet-stream" in (self.headers.get("Accept") or ""):
+                return self._send_bytes(200, "application/octet-stream", content)
+            return self._send_json(
+                200,
+                {
+                    "path": fpath,
+                    "mode": 0o644,
+                    "size_bytes": len(content),
+                    "content_base64": base64.b64encode(content).decode("ascii"),
+                    "content_utf8": content.decode("utf-8"),
+                },
+            )
+
+        if method == "PUT" and pathname == "/api/v1/sandboxes/sbx-1/files":
+            if body_json.get("content_base64"):
+                n = len(base64.b64decode(body_json["content_base64"]))
+            else:
+                n = len((body_json.get("content") or "").encode("utf-8"))
+            return self._send_json(200, {"path": body_json["path"], "bytes_written": n})
+
+        if method == "PUT" and pathname == "/api/v1/sandboxes/sbx-1/network-policy":
+            return self._send_json(200, {"applied": True})
+
+        if method == "GET" and pathname == "/api/v1/sandboxes/sbx-1/approvals":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "approval_id": "appr-99",
+                        "sandbox_id": "sbx-1",
+                        "rule_id": "stripe-refund",
+                        "method": "POST",
+                        "domain": "api.stripe.com",
+                        "path": "/v1/refunds",
+                        "created_unix": 1700000200,
+                    }
+                ],
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/approvals/appr-99":
+            return self._send_json(
+                200,
+                {
+                    "resolved": True,
+                    "approval_id": "appr-99",
+                    "approved": bool(body_json["approved"]),
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/desktop":
+            return self._send_json(
+                200,
+                {
+                    "sandbox_id": "sbx-1",
+                    "websocket_port": 6901,
+                    "display": ":1",
+                    "viewer_url": "https://on.ring0.run/s/sbx-1/6901",
+                },
+            )
+
+        if method == "DELETE" and pathname == "/api/v1/sandboxes/sbx-1/desktop":
+            return self._send_json(200, {"stopped": True})
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/desktop/screenshot":
+            fmt = (body_json or {}).get("format", "png")
+            wants_raw = bool((body_json or {}).get("raw")) or "image/" in (self.headers.get("Accept") or "")
+            raw_img = WEBP_BYTES if fmt == "webp" else PNG_BYTES
+            if wants_raw:
+                return self._send_bytes(200, "image/webp" if fmt == "webp" else "image/png", raw_img)
+            return self._send_json(
+                200,
+                {
+                    "format": fmt,
+                    "duration_ms": 14,
+                    "bytes": len(raw_img),
+                    "image_base64": base64.b64encode(raw_img).decode("ascii"),
+                },
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/desktop/input":
+            return self._send_json(200, {"duration_ms": 3})
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/snapshots":
+            return self._send_json(
+                201,
+                {
+                    "snapshot_id": "snap-py-1",
+                    "sandbox_id": "sbx-1",
+                    "label": (body_json or {}).get("label", "snap-auto"),
+                    "delta_mib": 4,
+                    "uploaded_to_r2": bool((body_json or {}).get("upload_to_r2")),
+                    "created_at": "2026-01-01T00:02:00Z",
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/snapshots":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "snapshot_id": "snap-py-1",
+                        "sandbox_id": "sbx-1",
+                        "label": "ckpt",
+                        "delta_mib": 4,
+                        "uploaded_to_r2": True,
+                        "created_at": "2026-01-01T00:02:00Z",
+                    }
+                ],
+            )
+
+        if method == "POST" and pathname == "/api/v1/sandboxes/sbx-1/schedules":
+            return self._send_json(
+                201,
+                {
+                    "id": "sched-py01",
+                    "sandbox_id": "sbx-1",
+                    "interval_secs": body_json["interval_secs"],
+                    "cmd": body_json["cmd"],
+                    "rehibernate_after": body_json.get("rehibernate_after", True),
+                    "enabled": True,
+                    "created_at": "2026-01-01T00:03:00Z",
+                    "last_run_unix": None,
+                    "next_run_unix": 1700000300,
+                    "last_exit_code": None,
+                    "last_output": None,
+                    "run_count": 0,
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/sandboxes/sbx-1/schedules":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "id": "sched-py01",
+                        "sandbox_id": "sbx-1",
+                        "interval_secs": 300,
+                        "cmd": "gt witness patrol",
+                        "rehibernate_after": True,
+                        "enabled": True,
+                        "created_at": "2026-01-01T00:03:00Z",
+                        "last_run_unix": None,
+                        "next_run_unix": 1700000300,
+                        "last_exit_code": None,
+                        "last_output": None,
+                        "run_count": 0,
+                    }
+                ],
+            )
+
+        if method == "GET" and pathname == "/api/v1/billing/balance":
+            return self._send_json(
+                200,
+                {
+                    "starting_credits_usd": 20.0,
+                    "spent_usd": 0.009,
+                    "settled_spent_usd": 0.009,
+                    "accrued_unsettled_usd": 0.0,
+                    "remaining_credits_usd": 19.991,
+                    "running_sandboxes": 1,
+                    "hibernated_sandboxes": 1,
+                    "stopped_sandboxes": 0,
+                    "current_burn_rate_usd_per_hr": 0.009,
+                    "total_running_secs": 3600,
+                    "per_sandbox": [],
+                    "recent_entries": [],
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/nodes":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "node_id": "node-us-east-1",
+                        "region": "us-east",
+                        "total_threads": 128,
+                        "allocated_vcpus": 2,
+                        "total_ram_mib": 524288,
+                        "allocated_ram_mib": 4096,
+                        "zfs_free_gib": 3100,
+                        "running_sandboxes": 1,
+                        "hibernated_sandboxes": 1,
+                        "grpc_endpoint": "http://127.0.0.1:50051",
+                    }
+                ],
+            )
+
+        if method == "GET" and pathname in ("/api/v1/console/overview", "/api/v1/account"):
+            return self._send_json(
+                200,
+                {
+                    "org": {"id": "org_default", "slug": "org_default", "name": "Default", "plan": "indie"},
+                    "counts": {"sandboxes_total": 1, "running": 1, "secrets": 1, "ssh_keys": 1},
+                    "billing": {
+                        "credits_remaining_usd": 19.991,
+                        "current_burn_rate_usd_per_hr": 0.009,
+                        "free_tier_weekly_used_secs": 0,
+                        "free_tier_weekly_limit_secs": 36000,
+                    },
+                    "recent_audit_logs": [
+                        {
+                            "id": "aud-py-1",
+                            "org_id": "org_default",
+                            "sandbox_id": "sbx-1",
+                            "action": "sandbox.updated",
+                            "resource_type": "sandbox",
+                            "resource_id": "sbx-1",
+                            "actor": "key_1",
+                            "summary": "Updated sandbox sbx-1",
+                            "metadata": {},
+                            "created_at": "2026-01-01T00:05:00Z",
+                        }
+                    ],
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/secrets":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "id": "sec-py-1",
+                        "name": "ANTHROPIC_API_KEY",
+                        "description": "Prod key",
+                        "allowed_domains": ["api.anthropic.com"],
+                        "value_preview": "sk-a...1234",
+                        "version": 1,
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": "2026-01-01T00:00:00Z",
+                    }
+                ],
+            )
+
+        if method == "POST" and pathname == "/api/v1/secrets":
+            return self._send_json(
+                201,
+                {
+                    "id": "sec-py-1",
+                    "name": body_json["name"],
+                    "description": body_json.get("description", ""),
+                    "allowed_domains": body_json.get("allowed_domains", []),
+                    "value_preview": "sk-a...1234",
+                    "version": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/secrets/ANTHROPIC_API_KEY":
+            return self._send_json(
+                200,
+                {
+                    "id": "sec-py-1",
+                    "name": "ANTHROPIC_API_KEY",
+                    "description": "Prod key",
+                    "allowed_domains": ["api.anthropic.com"],
+                    "value_preview": "sk-a...1234",
+                    "version": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            )
+
+        if method == "PUT" and pathname == "/api/v1/secrets/ANTHROPIC_API_KEY":
+            return self._send_json(
+                200,
+                {
+                    "id": "sec-py-1",
+                    "name": "ANTHROPIC_API_KEY",
+                    "description": (body_json or {}).get("description", "Rotated"),
+                    "allowed_domains": (body_json or {}).get("allowed_domains", ["api.anthropic.com"]),
+                    "value_preview": "sk-a...9999",
+                    "version": 2,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T01:00:00Z",
+                },
+            )
+
+        if method == "DELETE" and pathname == "/api/v1/secrets/ANTHROPIC_API_KEY":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if method == "GET" and pathname == "/api/v1/approvals":
+            return self._send_json(
+                200,
+                {
+                    "approvals": [
+                        {
+                            "approval_id": "appr-99",
+                            "sandbox_id": "sbx-1",
+                            "rule_id": "stripe-refund",
+                            "method": "POST",
+                            "domain": "api.stripe.com",
+                            "path": "/v1/refunds",
+                            "created_unix": 1700000200,
+                        }
+                    ]
+                },
+            )
+
+        if method == "DELETE" and pathname == "/api/v1/sandboxes/sbx-1/schedules/sched-py01":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if method == "DELETE" and pathname == "/api/v1/snapshots/snap-py-1":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if method == "PUT" and pathname == "/api/v1/environments/claude-prod":
+            return self._send_json(
+                200,
+                {
+                    "name": "claude-prod",
+                    "repos": (body_json or {}).get("repos", []),
+                    "env_vars": (body_json or {}).get("env_vars", {}),
+                    "secret_files": [],
+                    "setup_script": (body_json or {}).get("setup_script", ""),
+                    "safe_for_third_parties": bool((body_json or {}).get("safe_for_third_parties", False)),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:10:00Z",
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/ssh-keys":
+            return self._send_json(
+                200,
+                [
+                    {
+                        "id": "sshk-py-1",
+                        "name": "laptop",
+                        "key_type": "ssh-ed25519",
+                        "fingerprint": "SHA256:pyfingerprint",
+                        "public_key_preview": "ssh-ed25519 AAAA...user@laptop",
+                        "created_at": "2026-01-01T00:00:00Z",
+                    }
+                ],
+            )
+
+        if method == "POST" and pathname == "/api/v1/ssh-keys":
+            return self._send_json(
+                201,
+                {
+                    "id": "sshk-py-1",
+                    "name": body_json["name"],
+                    "key_type": "ssh-ed25519",
+                    "fingerprint": "SHA256:pyfingerprint",
+                    "public_key_preview": "ssh-ed25519 AAAA...user@laptop",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+
+        if method == "DELETE" and pathname == "/api/v1/ssh-keys/sshk-py-1":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if method == "POST" and pathname == "/api/v1/webhooks/whk-1/test":
+            return self._send_json(
+                200,
+                {
+                    "webhook_id": "whk-1",
+                    "delivered": True,
+                    "http_status": 200,
+                    "latency_ms": 37,
+                    "error": None,
+                },
+            )
+
+        if method == "GET" and pathname == "/api/v1/audit-logs":
+            return self._send_json(
+                200,
+                {
+                    "audit_logs": [
+                        {
+                            "id": "aud-py-1",
+                            "org_id": "org_default",
+                            "sandbox_id": qs.get("sandbox_id", ["sbx-1"])[0],
+                            "action": qs.get("action", ["secret.created"])[0],
+                            "resource_type": "secret",
+                            "resource_id": "ANTHROPIC_API_KEY",
+                            "actor": "key_1",
+                            "summary": "Created secret ANTHROPIC_API_KEY",
+                            "metadata": {"limit": qs.get("limit", ["50"])[0]},
+                            "created_at": "2026-01-01T00:05:00Z",
+                        }
+                    ]
+                },
+            )
+
+        return self._send_json(404, {"error": "not_found", "message": f"unknown {method} {pathname}"})
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")
+
+    def do_PUT(self) -> None:
+        self._handle("PUT")
+
+    def do_PATCH(self) -> None:
+        self._handle("PATCH")
+
+    def do_DELETE(self) -> None:
+        self._handle("DELETE")
+
+
+class Ring0PythonSdkTest(unittest.TestCase):
+    server: _MockRing0Server
+    thread: threading.Thread
+    base_url: str
+    client: Ring0Client
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = _MockRing0Server()
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        host, port = cls.server.server_address
+        cls.base_url = f"http://{host}:{port}"
+        cls.client = Ring0Client(
+            api_url=f"{cls.base_url}/api/v1/",
+            edge_url="https://on.ring0.run/",
+            api_key=VALID_KEY,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_auth_and_error_handling(self) -> None:
+        unauth = Ring0Client(api_url=self.base_url, api_key="")
+        health = unauth.health()
+        self.assertEqual(health.status, "ok")
+        self.assertEqual(health.service, "ring0-api")
+        self.assertNotIn("authorization", self.server.recorded[-1]["headers"])
+
+        with self.assertRaises(Ring0Error) as ctx:
+            unauth.list_sandboxes()
+        self.assertEqual(ctx.exception.status, 401)
+        self.assertEqual(ctx.exception.code, "unauthorized")
+
+        with self.assertRaises(Ring0Error) as ctx402:
+            self.client.create_sandbox(name="broke")
+        self.assertEqual(ctx402.exception.status, 402)
+        self.assertEqual(ctx402.exception.code, "insufficient_credits")
+
+        with self.assertRaises(Ring0Error) as ctx404:
+            self.client.get_sandbox("missing")
+        self.assertEqual(ctx404.exception.status, 404)
+        self.assertEqual(ctx404.exception.code, "not_found")
+
+    def test_sandbox_lifecycle_and_preview_url(self) -> None:
+        self.assertEqual(DEFAULT_API_URL, "https://api.ring0.run")
+        self.assertEqual(DEFAULT_EDGE_URL, "https://on.ring0.run")
+        self.assertEqual(
+            self.client.preview_url("sbx-1", 8000, "/status"),
+            "https://on.ring0.run/s/sbx-1/8000/status",
+        )
+
+        policy = NetworkPolicy(
+            outbound="allow",
+            inbound="ring0-only",
+            allow_domains=["api.openai.com"],
+            credentials=[
+                CredentialRule(
+                    domain="api.openai.com",
+                    methods=["POST"],
+                    path_prefix="/v1/",
+                    header_name="Authorization",
+                    placeholder="Bearer_DUMMY",
+                    secret_ref="sk-live",
+                )
+            ],
+            budgets=[
+                BudgetRule(
+                    id="b1",
+                    domain="api.openai.com",
+                    max_requests=50,
+                    window_secs=3600,
+                )
+            ],
+            approvals=[
+                ApprovalRule(
+                    id="a1",
+                    domain="api.stripe.com",
+                    methods=["POST"],
+                    path_prefix="/v1/refunds",
+                )
+            ],
+        )
+
+        created = self.client.create_sandbox(
+            name="trainer",
+            size="large",
+            nested_kvm=True,
+            network_policy=policy,
+        )
+        self.assertEqual(created.size, "large")
+        self.assertTrue(created.nested_kvm)
+        self.assertEqual(self.server.recorded[-1]["headers"]["authorization"], f"Bearer {VALID_KEY}")
+        self.assertEqual(
+            self.server.recorded[-1]["body"]["network_policy"]["credentials"][0]["domain"],
+            "api.openai.com",
+        )
+
+        sandboxes = self.client.list_sandboxes()
+        self.assertEqual(len(sandboxes), 1)
+
+        fetched = self.client.get_sandbox("sbx-1")
+        self.assertEqual(fetched.id, "sbx-1")
+
+        hib = self.client.hibernate_sandbox("sbx-1", archive=True)
+        self.assertEqual(hib.sandbox.state, "hibernated")
+        self.assertEqual(hib.r2_zstd_mib, 120)
+
+        woken = self.client.wake_sandbox("sbx-1", reason="clean_hibernate")
+        self.assertEqual(woken.wake_ms, 344)
+        self.assertEqual(woken.generation, 2)
+
+        forked = self.client.fork_sandbox("sbx-1", name="branch-a", mode="live_ram_and_disk")
+        self.assertEqual(forked.id, "sbx-fork-py")
+        self.assertEqual(self.server.recorded[-1]["body"]["mode"], "live_ram_and_disk")
+
+        stopped = self.client.stop_sandbox("sbx-1", take_final_snapshot=True)
+        self.assertEqual(stopped.sandbox.state, "stopped")
+        self.assertEqual(stopped.snapshot_id, "snap-final-py")
+
+        self.assertIsNone(self.client.destroy_sandbox("sbx-1"))
+
+    def test_exec_files_desktop_binary_screenshots_and_control_plane(self) -> None:
+        exec_res = self.client.exec("sbx-1", "python3 -V", cwd="/app", env={"PYTHONUNBUFFERED": "1"})
+        self.assertEqual(exec_res.exit_code, 0)
+        self.assertEqual(exec_res.stdout, "ran: python3 -V\n")
+
+        w_text = self.client.write_file("sbx-1", "/tmp/a.txt", "hello py", mode=0o644)
+        self.assertEqual(w_text.bytes_written, 8)
+
+        w_bin = self.client.write_file("sbx-1", "/tmp/b.bin", b"\x00\x01\x02\x03")
+        self.assertEqual(w_bin.bytes_written, 4)
+        self.assertEqual(self.server.recorded[-1]["body"]["content_base64"], "AAECAw==")
+
+        r_json = self.client.read_file("sbx-1", "/tmp/a.txt", max_bytes=4096)
+        self.assertEqual(r_json.content_utf8, "data:/tmp/a.txt")
+        self.assertEqual(r_json.content_bytes(), b"data:/tmp/a.txt")
+
+        r_raw = self.client.read_file("sbx-1", "/tmp/a.txt", raw=True)
+        self.assertEqual(r_raw, b"data:/tmp/a.txt")
+
+        pol_res = self.client.update_network_policy("sbx-1", NetworkPolicy(outbound="deny"))
+        self.assertTrue(pol_res.applied)
+
+        approvals = self.client.list_approvals("sbx-1")
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0].approval_id, "appr-99")
+
+        resolved = self.client.resolve_approval("sbx-1", "appr-99", approved=True, reason="ok")
+        self.assertTrue(resolved.resolved)
+        self.assertTrue(resolved.approved)
+
+        desk = self.client.start_desktop("sbx-1", width=1920, height=1080, fps=60)
+        self.assertEqual(desk.websocket_port, 6901)
+
+        shot_json = self.client.desktop_screenshot("sbx-1", format="png", raw=False)
+        self.assertEqual(shot_json.format, "png")
+        self.assertEqual(shot_json.image_bytes(), PNG_BYTES)
+
+        shot_png = self.client.desktop_screenshot("sbx-1", format="png", raw=True)
+        self.assertEqual(shot_png, PNG_BYTES)
+        self.assertEqual(self.server.recorded[-1]["headers"]["accept"], "image/png")
+
+        shot_webp = self.client.desktop_screenshot("sbx-1", format="webp", raw=True)
+        self.assertEqual(shot_webp, WEBP_BYTES)
+        self.assertEqual(self.server.recorded[-1]["headers"]["accept"], "image/webp")
+
+        inp = self.client.desktop_input("sbx-1", "type_text", text="hello")
+        self.assertEqual(inp.duration_ms, 3)
+        self.assertEqual(self.server.recorded[-1]["body"], {"action": "type_text", "text": "hello"})
+
+        self.assertTrue(self.client.stop_desktop("sbx-1").stopped)
+
+        snap = self.client.create_snapshot("sbx-1", label="ckpt", archive=True)
+        self.assertEqual(snap.snapshot_id, "snap-py-1")
+        self.assertEqual(len(self.client.list_snapshots()), 1)
+
+        sched = self.client.create_schedule("sbx-1", interval_secs=300, cmd="gt witness patrol")
+        self.assertEqual(sched.id, "sched-py01")
+        self.assertEqual(len(self.client.list_schedules("sbx-1")), 1)
+
+        bal = self.client.get_balance()
+        self.assertAlmostEqual(bal.remaining_credits_usd, 19.991)
+
+        nodes = self.client.list_nodes()
+        self.assertEqual(nodes[0].node_id, "node-us-east-1")
+
+    def test_console_parity_endpoints(self) -> None:
+        overview = self.client.get_console_overview()
+        self.assertEqual(overview.org["id"], "org_default")
+        self.assertEqual(overview.counts["secrets"], 1)
+        self.assertAlmostEqual(overview.billing.credits_remaining_usd, 19.991)
+        self.assertEqual(len(overview.recent_audit_logs), 1)
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/console/overview")
+
+        # Create sandbox with environment + vault secret:<NAME> ref
+        self.client.create_sandbox(
+            name="vault-py",
+            environment="claude-prod",
+            network_policy=NetworkPolicy(
+                outbound="allow",
+                allow_domains=["api.anthropic.com"],
+                credentials=[
+                    CredentialRule(
+                        domain="api.anthropic.com",
+                        header_name="x-api-key",
+                        placeholder="ph_ant",
+                        secret_ref="secret:ANTHROPIC_API_KEY",
+                    )
+                ],
+            ),
+        )
+        self.assertEqual(self.server.recorded[-1]["body"]["environment"], "claude-prod")
+        self.assertEqual(
+            self.server.recorded[-1]["body"]["network_policy"]["credentials"][0]["secret_ref"],
+            "secret:ANTHROPIC_API_KEY",
+        )
+
+        # PATCH /sandboxes/{id}
+        patched = self.client.update_sandbox(
+            "sbx-1",
+            name="renamed-py",
+            idle_hibernate_secs=900,
+            hard_ttl_secs=172800,
+        )
+        self.assertEqual(patched.name, "renamed-py")
+        self.assertEqual(patched.idle_hibernate_secs, 900)
+        self.assertEqual(patched.hard_ttl_secs, 172800)
+        self.assertEqual(self.server.recorded[-1]["method"], "PATCH")
+
+        # Encrypted Org Secrets Vault CRUD
+        created_secret = self.client.create_secret(
+            "ANTHROPIC_API_KEY",
+            "sk-ant-real-1234",
+            description="Prod key",
+            allowed_domains=["api.anthropic.com"],
+        )
+        self.assertEqual(created_secret.name, "ANTHROPIC_API_KEY")
+        self.assertEqual(created_secret.version, 1)
+
+        secrets = self.client.list_secrets()
+        self.assertEqual(len(secrets), 1)
+        self.assertEqual(secrets[0].value_preview, "sk-a...1234")
+
+        fetched_secret = self.client.get_secret("ANTHROPIC_API_KEY")
+        self.assertEqual(fetched_secret.name, "ANTHROPIC_API_KEY")
+
+        rotated_secret = self.client.rotate_secret(
+            "ANTHROPIC_API_KEY",
+            value="sk-ant-rotated-9999",
+            description="Rotated",
+        )
+        self.assertEqual(rotated_secret.version, 2)
+        self.assertEqual(rotated_secret.value_preview, "sk-a...9999")
+        self.assertEqual(self.server.recorded[-1]["method"], "PUT")
+
+        self.assertIsNone(self.client.delete_secret("ANTHROPIC_API_KEY"))
+        self.assertEqual(self.server.recorded[-1]["method"], "DELETE")
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/secrets/ANTHROPIC_API_KEY")
+
+        # Org-wide approvals
+        all_approvals = self.client.list_all_approvals()
+        self.assertEqual(len(all_approvals), 1)
+        self.assertEqual(all_approvals[0].approval_id, "appr-99")
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/approvals")
+
+        # Delete schedule & snapshot
+        self.assertIsNone(self.client.delete_schedule("sbx-1", "sched-py01"))
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/sandboxes/sbx-1/schedules/sched-py01")
+
+        self.assertIsNone(self.client.delete_snapshot("snap-py-1"))
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/snapshots/snap-py-1")
+
+        # Upsert environment
+        env = self.client.upsert_environment(
+            "claude-prod",
+            repos=["https://github.com/acme/app"],
+            setup_script="npm ci",
+            safe_for_third_parties=True,
+        )
+        self.assertEqual(env.name, "claude-prod")
+        self.assertTrue(env.safe_for_third_parties)
+        self.assertEqual(self.server.recorded[-1]["method"], "PUT")
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/environments/claude-prod")
+
+        # SSH keys
+        added_key = self.client.add_ssh_key(
+            "laptop",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@laptop",
+        )
+        self.assertEqual(added_key.id, "sshk-py-1")
+        self.assertEqual(added_key.fingerprint, "SHA256:pyfingerprint")
+
+        keys = self.client.list_ssh_keys()
+        self.assertEqual(len(keys), 1)
+
+        self.assertIsNone(self.client.delete_ssh_key("sshk-py-1"))
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/ssh-keys/sshk-py-1")
+
+        # Webhook test ping
+        ping = self.client.test_webhook("whk-1")
+        self.assertEqual(ping.webhook_id, "whk-1")
+        self.assertTrue(ping.delivered)
+        self.assertEqual(ping.http_status, 200)
+        self.assertEqual(ping.latency_ms, 37)
+        self.assertIsNone(ping.error)
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/webhooks/whk-1/test")
+
+        # Audit logs
+        logs = self.client.list_audit_logs(limit=25, sandbox_id="sbx-1", action="secret.created")
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].action, "secret.created")
+        self.assertEqual(
+            self.server.recorded[-1]["path"],
+            "/api/v1/audit-logs?limit=25&sandbox_id=sbx-1&action=secret.created",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
