@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import builtins
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -380,7 +381,8 @@ class ScreenshotResult:
     bytes: int
     image_base64: str
 
-    def image_bytes(self) -> bytes:
+    # builtins.bytes: the `bytes` field above shadows the builtin inside this class body.
+    def image_bytes(self) -> builtins.bytes:
         return base64.b64decode(self.image_base64)
 
     @classmethod
@@ -697,16 +699,18 @@ class ConsoleBillingSummary:
     credits_remaining_usd: float
     current_burn_rate_usd_per_hr: float
     free_tier_weekly_used_secs: int = 0
-    free_tier_weekly_limit_secs: int = 0
+    # None on paid plans, which have no weekly free-tier cap.
+    free_tier_weekly_limit_secs: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ConsoleBillingSummary:
         rem = data.get("credits_remaining_usd", data.get("remaining_credits_usd", 0.0))
+        raw_limit = data.get("free_tier_weekly_limit_secs")
         return cls(
             credits_remaining_usd=float(rem),
             current_burn_rate_usd_per_hr=float(data.get("current_burn_rate_usd_per_hr", 0.0)),
-            free_tier_weekly_used_secs=int(data.get("free_tier_weekly_used_secs", 0)),
-            free_tier_weekly_limit_secs=int(data.get("free_tier_weekly_limit_secs", 0)),
+            free_tier_weekly_used_secs=int(data.get("free_tier_weekly_used_secs") or 0),
+            free_tier_weekly_limit_secs=int(raw_limit) if raw_limit is not None else None,
         )
 
 

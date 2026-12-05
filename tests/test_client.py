@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import pathlib
+import socket
 import sys
 import threading
+import typing
 import unittest
 import urllib.parse
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from unittest import mock
 
 # Ensure package root is importable without requiring `pip install -e`
 PACKAGE_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -22,10 +27,12 @@ from ring0_sdk import (  # noqa: E402
     DEFAULT_EDGE_URL,
     ApprovalRule,
     BudgetRule,
+    ConsoleOverview,
     CredentialRule,
     NetworkPolicy,
     Ring0Client,
     Ring0Error,
+    ScreenshotResult,
 )
 
 VALID_KEY = "ring0_py_test_key"
@@ -937,6 +944,102 @@ class Ring0PythonSdkTest(unittest.TestCase):
             self.server.recorded[-1]["path"],
             "/api/v1/audit-logs?limit=25&sandbox_id=sbx-1&action=secret.created",
         )
+
+    def test_timeouts_and_dropped_connections_raise_ring0_error(self) -> None:
+        # A server that accepts the connection but never answers: read timeout.
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        # A server that reads the request and closes without a response.
+        closer = socket.socket()
+        closer.bind(("127.0.0.1", 0))
+        closer.listen(1)
+
+        def close_after_request() -> None:
+            conn, _ = closer.accept()
+            conn.recv(65536)
+            conn.close()
+
+        closer_thread = threading.Thread(target=close_after_request, daemon=True)
+        closer_thread.start()
+        try:
+            silent_port = silent.getsockname()[1]
+            slow = Ring0Client(api_url=f"http://127.0.0.1:{silent_port}", api_key=VALID_KEY, timeout=0.5)
+            with self.assertRaises(Ring0Error) as ctx_timeout:
+                slow.list_sandboxes()
+            self.assertEqual(ctx_timeout.exception.status, 0)
+            self.assertEqual(ctx_timeout.exception.code, "timeout")
+            self.assertEqual(ctx_timeout.exception.path, "/sandboxes")
+
+            closer_port = closer.getsockname()[1]
+            dropped = Ring0Client(api_url=f"http://127.0.0.1:{closer_port}", api_key=VALID_KEY, timeout=5)
+            with self.assertRaises(Ring0Error) as ctx_dropped:
+                dropped.health()
+            self.assertEqual(ctx_dropped.exception.status, 0)
+            self.assertEqual(ctx_dropped.exception.code, "network_error")
+        finally:
+            closer_thread.join(timeout=5)
+            silent.close()
+            closer.close()
+
+    def test_exec_http_timeout_exceeds_server_command_timeout(self) -> None:
+        exec_result = {"exit_code": 0, "stdout": "", "stderr": "", "duration_ms": 1, "truncated": False}
+        client = Ring0Client(api_url=self.base_url, api_key=VALID_KEY, timeout=60.0)
+        with mock.patch.object(Ring0Client, "_request", return_value=exec_result) as req:
+            client.exec("sbx-1", "true")
+            client.exec("sbx-1", "true", timeout_secs=0)
+            client.exec("sbx-1", "true", timeout_secs=300)
+        timeouts = [call.kwargs["timeout"] for call in req.call_args_list]
+        # Omitted or 0 means the server default of 60s, so the HTTP timeout must exceed it.
+        self.assertGreater(timeouts[0], 60.0)
+        self.assertGreater(timeouts[1], 60.0)
+        self.assertGreater(timeouts[2], 300.0)
+
+    def test_error_responses_are_closed(self) -> None:
+        def fail_once() -> int:
+            try:
+                self.client.get_sandbox("missing")
+            except Ring0Error as exc:
+                return exc.status
+            return 0
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            self.assertEqual(fail_once(), 404)
+            gc.collect()
+        leaked = [w for w in caught if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(leaked, [])
+
+    def test_package_ships_pep561_marker(self) -> None:
+        # Without py.typed, type checkers treat the installed package as untyped.
+        self.assertTrue((PACKAGE_ROOT / "ring0_sdk" / "py.typed").is_file())
+        pyproject = (PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('ring0_sdk = ["py.typed"]', pyproject)
+
+    def test_screenshot_image_bytes_annotation_names_builtin(self) -> None:
+        # The `bytes: int` field shadows the builtin in the class body, so a bare `bytes`
+        # return annotation resolves to the field for static checkers (mypy: valid-type).
+        self.assertEqual(ScreenshotResult.image_bytes.__annotations__["return"], "builtins.bytes")
+        self.assertIs(typing.get_type_hints(ScreenshotResult.image_bytes)["return"], bytes)
+
+    def test_console_overview_paid_plan_null_free_tier_limit(self) -> None:
+        # Paid plans have no weekly free-tier cap; the API sends an explicit null.
+        overview = ConsoleOverview.from_dict(
+            {
+                "org": {"id": "org-pro", "plan": "pro"},
+                "counts": {},
+                "billing": {
+                    "credits_remaining_usd": 99.5,
+                    "current_burn_rate_usd_per_hr": 0.009,
+                    "free_tier_weekly_limit_secs": None,
+                    "free_tier_weekly_used_secs": 0,
+                },
+                "recent_audit_logs": [],
+            }
+        )
+        self.assertIsNone(overview.billing.free_tier_weekly_limit_secs)
+        self.assertEqual(overview.billing.free_tier_weekly_used_secs, 0)
+        self.assertAlmostEqual(overview.billing.credits_remaining_usd, 99.5)
 
 
 if __name__ == "__main__":

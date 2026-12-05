@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import urllib.error
@@ -152,7 +153,8 @@ class Ring0Client:
                 status = resp.status
                 payload = resp.read()
         except urllib.error.HTTPError as exc:
-            raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+            with exc:
+                raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
             parsed: Any = None
             try:
                 parsed = json.loads(raw_err) if raw_err else None
@@ -179,6 +181,24 @@ class Ring0Client:
         except urllib.error.URLError as exc:
             raise Ring0Error(
                 f"Network request failed ({method} {path}): {exc.reason}",
+                status=0,
+                code="timeout" if isinstance(exc.reason, TimeoutError) else "network_error",
+                method=method,
+                path=path,
+            ) from exc
+        except TimeoutError as exc:
+            # Read timeouts surface from getresponse()/read() unwrapped by urllib.
+            raise Ring0Error(
+                f"Request timed out after {eff_timeout}s ({method} {path})",
+                status=0,
+                code="timeout",
+                method=method,
+                path=path,
+            ) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            # Dropped connections (RemoteDisconnected, ConnectionResetError, IncompleteRead).
+            raise Ring0Error(
+                f"Network request failed ({method} {path}): {exc!r}",
                 status=0,
                 code="network_error",
                 method=method,
@@ -386,7 +406,9 @@ class Ring0Client:
             payload["stdin"] = stdin
         if max_output_bytes is not None:
             payload["max_output_bytes"] = max_output_bytes
-        req_timeout = max(self.timeout, float(timeout_secs + 15)) if timeout_secs else self.timeout
+        # The server applies a 60s command timeout when timeout_secs is omitted or 0; leave
+        # headroom so its response arrives before the client gives up.
+        req_timeout = max(self.timeout, float((timeout_secs or 60) + 15))
         data = self._request(
             "POST",
             f"/sandboxes/{_quote(sandbox_id)}/commands",
