@@ -54,7 +54,7 @@ def _sample_sandbox(**overrides: Any) -> dict[str, Any]:
         "guest_ip": "198.51.100.10",
         "ssh_command": "ring0 ssh sbx-py12345678",
         "preview_base_url": "https://on.ring0.run/s/sbx-py12345678",
-        "idle_hibernate_secs": 600,
+        "idle_hibernate_secs": 0,
         "hard_ttl_secs": 86400,
         "last_state_change_unix": 1700000000,
         "created_at": "2026-01-01T00:00:00Z",
@@ -150,7 +150,7 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                 _sample_sandbox(
                     id="sbx-1",
                     name=(body_json or {}).get("name", "py-agent"),
-                    idle_hibernate_secs=(body_json or {}).get("idle_hibernate_secs", 600),
+                    idle_hibernate_secs=(body_json or {}).get("idle_hibernate_secs", 0),
                     hard_ttl_secs=(body_json or {}).get("hard_ttl_secs", 86400),
                 ),
             )

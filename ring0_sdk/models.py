@@ -191,7 +191,7 @@ class Sandbox:
             guest_ip=data.get("guest_ip"),
             ssh_command=str(data.get("ssh_command", "")),
             preview_base_url=str(data.get("preview_base_url", "")),
-            idle_hibernate_secs=int(data.get("idle_hibernate_secs", 600)),
+            idle_hibernate_secs=int(data.get("idle_hibernate_secs", 0)),
             hard_ttl_secs=int(data.get("hard_ttl_secs", 86400)),
             last_state_change_unix=int(data.get("last_state_change_unix", 0)),
             created_at=str(data.get("created_at", "")),
