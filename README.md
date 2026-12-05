@@ -24,7 +24,7 @@ pip install ring0-sdk
 
 ## Quick Start
 
-Set `RING0_API_KEY` in your environment:
+Set `RING0_API_KEY` in your environment. The `secret:OPENAI_API_KEY` reference below must name a secret in your organization vault (create it once with `client.create_secret("OPENAI_API_KEY", "<value>", allowed_domains=["api.openai.com"])` or in the console); otherwise `create_sandbox` raises `Ring0Error` with status `400`.
 
 ```python
 import os
