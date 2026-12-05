@@ -29,6 +29,7 @@ from ring0_sdk import (  # noqa: E402
     BudgetRule,
     ConsoleOverview,
     CredentialRule,
+    ExecResult,
     NetworkPolicy,
     Ring0Client,
     Ring0Error,
@@ -209,6 +210,7 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                     "stderr": "",
                     "duration_ms": 11,
                     "truncated": False,
+                    "timed_out": False,
                 },
             )
 
@@ -754,6 +756,7 @@ class Ring0PythonSdkTest(unittest.TestCase):
         exec_res = self.client.exec("sbx-1", "python3 -V", cwd="/app", env={"PYTHONUNBUFFERED": "1"})
         self.assertEqual(exec_res.exit_code, 0)
         self.assertEqual(exec_res.stdout, "ran: python3 -V\n")
+        self.assertFalse(exec_res.timed_out)
 
         w_text = self.client.write_file("sbx-1", "/tmp/a.txt", "hello py", mode=0o644)
         self.assertEqual(w_text.bytes_written, 8)
@@ -994,6 +997,28 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertGreater(timeouts[0], 60.0)
         self.assertGreater(timeouts[1], 60.0)
         self.assertGreater(timeouts[2], 300.0)
+
+    def test_exec_returns_timed_out_command_with_captured_output(self) -> None:
+        exec_result = {
+            "exit_code": 124,
+            "stdout": "partial\n",
+            "stderr": "command timed out after 1s\n",
+            "duration_ms": 1004,
+            "truncated": False,
+            "timed_out": True,
+        }
+        with mock.patch.object(Ring0Client, "_request", return_value=exec_result):
+            res = self.client.exec("sbx-1", "echo partial; sleep 5", timeout_secs=1)
+        self.assertTrue(res.timed_out)
+        self.assertEqual(res.exit_code, 124)
+        self.assertEqual(res.stdout, "partial\n")
+        self.assertEqual(res.stderr, "command timed out after 1s\n")
+
+    def test_exec_result_without_timed_out_field_is_not_timed_out(self) -> None:
+        res = ExecResult.from_dict(
+            {"exit_code": 0, "stdout": "", "stderr": "", "duration_ms": 1, "truncated": False}
+        )
+        self.assertFalse(res.timed_out)
 
     def test_error_responses_are_closed(self) -> None:
         def fail_once() -> int:

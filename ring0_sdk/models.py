@@ -252,6 +252,9 @@ class ExecResult:
     stderr: str
     duration_ms: int
     truncated: bool
+    # True when the command ran past timeout_secs and was killed. exit_code is then 124 and
+    # stdout/stderr hold the output written before the kill.
+    timed_out: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ExecResult:
@@ -261,6 +264,7 @@ class ExecResult:
             stderr=str(data.get("stderr", "")),
             duration_ms=int(data.get("duration_ms", 0)),
             truncated=bool(data.get("truncated", False)),
+            timed_out=bool(data.get("timed_out", False)),
         )
 
 
