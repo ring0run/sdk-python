@@ -137,7 +137,7 @@ class Ring0Client:
             if filtered:
                 url = f"{url}?{urllib.parse.urlencode(filtered)}"
 
-        req_headers: dict[str, str] = {"User-Agent": "ring0-sdk-python/0.3.0"}  # x-release-please-version
+        req_headers: dict[str, str] = {"User-Agent": "ring0-sdk-python/0.4.0"}  # x-release-please-version
         if headers:
             req_headers.update(headers)
         if auth and self.api_key:
