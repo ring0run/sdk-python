@@ -176,6 +176,8 @@ class Sandbox:
     created_at: str
     name: str | None = None
     guest_ip: str | None = None
+    ttl_action: str = "stop"
+    cost_usd: float = 0.0
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Sandbox:
@@ -193,8 +195,132 @@ class Sandbox:
             preview_base_url=str(data.get("preview_base_url", "")),
             idle_hibernate_secs=int(data.get("idle_hibernate_secs", 0)),
             hard_ttl_secs=int(data.get("hard_ttl_secs", 86400)),
+            ttl_action=str(data.get("ttl_action", "stop")),
+            cost_usd=float(data.get("cost_usd", 0.0) or 0.0),
             last_state_change_unix=int(data.get("last_state_change_unix", 0)),
             created_at=str(data.get("created_at", "")),
+        )
+
+
+@dataclass(slots=True)
+class RunStatus:
+    run_id: str
+    sandbox_id: str
+    cmd: str
+    cwd: str
+    state: str
+    exit_code: int | None
+    started_at_unix: int
+    finished_at_unix: int | None
+    duration_ms: int
+    total_bytes: int
+    retained_from_offset: int
+    truncated: bool
+    error: str | None
+    output_retention_bytes: int
+    output_retention_secs: int
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunStatus:
+        return cls(
+            run_id=str(data["run_id"]),
+            sandbox_id=str(data["sandbox_id"]),
+            cmd=str(data.get("cmd", "")),
+            cwd=str(data.get("cwd", "")),
+            state=str(data.get("state", "")),
+            exit_code=int(data["exit_code"]) if data.get("exit_code") is not None else None,
+            started_at_unix=int(data.get("started_at_unix", 0)),
+            finished_at_unix=(
+                int(data["finished_at_unix"])
+                if data.get("finished_at_unix") is not None
+                else None
+            ),
+            duration_ms=int(data.get("duration_ms", 0)),
+            total_bytes=int(data.get("total_bytes", 0)),
+            retained_from_offset=int(data.get("retained_from_offset", 0)),
+            truncated=bool(data.get("truncated", False)),
+            error=str(data["error"]) if data.get("error") is not None else None,
+            output_retention_bytes=int(data.get("output_retention_bytes", 0)),
+            output_retention_secs=int(data.get("output_retention_secs", 0)),
+        )
+
+
+@dataclass(slots=True)
+class RunOutputChunk:
+    offset: int
+    end_offset: int
+    stream: str
+    data: str
+    data_base64: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunOutputChunk:
+        return cls(
+            offset=int(data.get("offset", 0)),
+            end_offset=int(data.get("end_offset", 0)),
+            stream=str(data.get("stream", "stdout")),
+            data=str(data.get("data", "")),
+            data_base64=str(data.get("data_base64", "")),
+        )
+
+
+@dataclass(slots=True)
+class RunOutputGap:
+    from_offset: int
+    to_offset: int
+    missing_bytes: int
+    reason: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunOutputGap:
+        return cls(
+            from_offset=int(data.get("from_offset", 0)),
+            to_offset=int(data.get("to_offset", 0)),
+            missing_bytes=int(data.get("missing_bytes", 0)),
+            reason=str(data.get("reason", "")),
+        )
+
+
+@dataclass(slots=True)
+class RunOutputResult:
+    run: RunStatus
+    chunks: list[RunOutputChunk]
+    requested_offset: int
+    next_offset: int
+    retained_from_offset: int
+    gap: RunOutputGap | None
+    done: bool
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RunOutputResult:
+        gap_raw = data.get("gap")
+        return cls(
+            run=RunStatus.from_dict(data["run"]),
+            chunks=[RunOutputChunk.from_dict(c) for c in (data.get("chunks") or [])],
+            requested_offset=int(data.get("requested_offset", 0)),
+            next_offset=int(data.get("next_offset", 0)),
+            retained_from_offset=int(data.get("retained_from_offset", 0)),
+            gap=RunOutputGap.from_dict(gap_raw) if isinstance(gap_raw, Mapping) else None,
+            done=bool(data.get("done", False)),
+        )
+
+
+@dataclass(slots=True)
+class PreviewTokenResult:
+    sandbox_id: str
+    port: int
+    token: str
+    url: str
+    expires_at_unix: int
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PreviewTokenResult:
+        return cls(
+            sandbox_id=str(data["sandbox_id"]),
+            port=int(data.get("port", 0)),
+            token=str(data.get("token", "")),
+            url=str(data.get("url", "")),
+            expires_at_unix=int(data.get("expires_at_unix", 0)),
         )
 
 

@@ -26,8 +26,11 @@ from .models import (
     NetworkPolicyResult,
     NodeInfo,
     PendingApproval,
+    PreviewTokenResult,
     ReadFileResult,
     ResolveApprovalResult,
+    RunOutputResult,
+    RunStatus,
     Sandbox,
     Schedule,
     ScreenshotResult,
@@ -263,10 +266,12 @@ class Ring0Client:
         third_party: bool | None = None,
         idle_hibernate_secs: int | None = None,
         hard_ttl_secs: int | None = None,
+        ttl_action: str | None = None,
         env_vars: Mapping[str, str] | None = None,
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes."""
         payload: dict[str, Any] = {}
@@ -288,6 +293,8 @@ class Ring0Client:
             payload["idle_hibernate_secs"] = idle_hibernate_secs
         if hard_ttl_secs is not None:
             payload["hard_ttl_secs"] = hard_ttl_secs
+        if ttl_action is not None:
+            payload["ttl_action"] = ttl_action
         if env_vars is not None:
             payload["env_vars"] = dict(env_vars)
         if setup_script is not None:
@@ -297,7 +304,8 @@ class Ring0Client:
         pol = _policy_to_dict(network_policy)
         if pol is not None:
             payload["network_policy"] = pol
-        data = self._request("POST", "/sandboxes", body=payload)
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        data = self._request("POST", "/sandboxes", body=payload, headers=headers)
         return Sandbox.from_dict(data)
 
     def list_sandboxes(self) -> list[Sandbox]:
@@ -317,6 +325,7 @@ class Ring0Client:
         name: str | None = None,
         idle_hibernate_secs: int | None = None,
         hard_ttl_secs: int | None = None,
+        ttl_action: str | None = None,
     ) -> Sandbox:
         """PATCH /api/v1/sandboxes/{id}."""
         payload: dict[str, Any] = {}
@@ -326,6 +335,8 @@ class Ring0Client:
             payload["idle_hibernate_secs"] = idle_hibernate_secs
         if hard_ttl_secs is not None:
             payload["hard_ttl_secs"] = hard_ttl_secs
+        if ttl_action is not None:
+            payload["ttl_action"] = ttl_action
         data = self._request("PATCH", f"/sandboxes/{_quote(sandbox_id)}", body=payload)
         return Sandbox.from_dict(data)
 
@@ -359,6 +370,7 @@ class Ring0Client:
         name: str | None = None,
         mode: str | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes/{id}/fork."""
         payload: dict[str, Any] = {}
@@ -370,8 +382,26 @@ class Ring0Client:
         if pol is not None:
             payload["network_policy"] = pol
         body = payload if payload else None
-        data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/fork", body=body)
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        data = self._request(
+            "POST", f"/sandboxes/{_quote(sandbox_id)}/fork", body=body, headers=headers
+        )
         return Sandbox.from_dict(data)
+
+    def create_preview_token(
+        self,
+        sandbox_id: str,
+        *,
+        port: int = 8080,
+        ttl_secs: int = 3600,
+    ) -> PreviewTokenResult:
+        """POST /api/v1/sandboxes/{id}/preview-token."""
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/preview-token",
+            body={"port": port, "ttl_secs": ttl_secs},
+        )
+        return PreviewTokenResult.from_dict(data)
 
     def stop_sandbox(self, sandbox_id: str, *, take_final_snapshot: bool | None = None) -> StopResult:
         """POST /api/v1/sandboxes/{id}/stop."""
@@ -393,6 +423,7 @@ class Ring0Client:
         timeout_secs: int | None = None,
         stdin: str | None = None,
         max_output_bytes: int | None = None,
+        idempotency_key: str | None = None,
     ) -> ExecResult:
         """POST /api/v1/sandboxes/{id}/commands."""
         payload: dict[str, Any] = {"cmd": cmd}
@@ -409,13 +440,81 @@ class Ring0Client:
         # The server applies a 60s command timeout when timeout_secs is omitted or 0; leave
         # headroom so its response arrives before the client gives up.
         req_timeout = max(self.timeout, float((timeout_secs or 60) + 15))
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request(
             "POST",
             f"/sandboxes/{_quote(sandbox_id)}/commands",
             body=payload,
+            headers=headers,
             timeout=req_timeout,
         )
         return ExecResult.from_dict(data)
+
+    def start_run(
+        self,
+        sandbox_id: str,
+        cmd: str,
+        *,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout_secs: int | None = None,
+        max_output_bytes: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> RunStatus:
+        """POST /api/v1/sandboxes/{id}/runs."""
+        payload: dict[str, Any] = {"cmd": cmd}
+        if cwd is not None:
+            payload["cwd"] = cwd
+        if env is not None:
+            payload["env"] = dict(env)
+        if timeout_secs is not None:
+            payload["timeout_secs"] = timeout_secs
+        if max_output_bytes is not None:
+            payload["max_output_bytes"] = max_output_bytes
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/runs",
+            body=payload,
+            headers=headers,
+        )
+        return RunStatus.from_dict(data)
+
+    def list_runs(self, sandbox_id: str) -> list[RunStatus]:
+        """GET /api/v1/sandboxes/{id}/runs."""
+        data = self._request("GET", f"/sandboxes/{_quote(sandbox_id)}/runs")
+        return [RunStatus.from_dict(item) for item in data]
+
+    def get_run(self, sandbox_id: str, run_id: str) -> RunStatus:
+        """GET /api/v1/sandboxes/{id}/runs/{run_id}."""
+        data = self._request(
+            "GET", f"/sandboxes/{_quote(sandbox_id)}/runs/{_quote(run_id)}"
+        )
+        return RunStatus.from_dict(data)
+
+    def read_run_output(
+        self,
+        sandbox_id: str,
+        run_id: str,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+        wait_ms: int | None = None,
+    ) -> RunOutputResult:
+        """GET /api/v1/sandboxes/{id}/runs/{run_id}/output."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/runs/{_quote(run_id)}/output",
+            query={"offset": offset, "limit": limit, "wait_ms": wait_ms},
+        )
+        return RunOutputResult.from_dict(data)
+
+    def cancel_run(self, sandbox_id: str, run_id: str) -> RunStatus:
+        """POST /api/v1/sandboxes/{id}/runs/{run_id}/cancel."""
+        data = self._request(
+            "POST", f"/sandboxes/{_quote(sandbox_id)}/runs/{_quote(run_id)}/cancel", body={}
+        )
+        return RunStatus.from_dict(data)
 
     @overload
     def read_file(
