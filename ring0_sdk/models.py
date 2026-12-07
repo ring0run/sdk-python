@@ -921,6 +921,73 @@ class LedgerEntry:
 
 
 @dataclass(slots=True)
+class PlanView:
+    id: str
+    name: str
+    monthly_price_usd: float
+    included_credits_usd: float
+    credits_recurring: bool
+    max_concurrent_sandboxes: int
+    max_stored_sandboxes: int
+    max_size: str
+    allow_xlarge: bool
+    allowed_sizes: list[str] = field(default_factory=list)
+    max_active_vcpus: int | None = None
+    max_active_ram_mib: int | None = None
+    max_manual_snapshots: int = 0
+    max_snapshot_storage_mib: int = 0
+    max_volumes: int = 0
+    max_volume_size_gib: int = 0
+    max_volume_total_gib: int = 0
+    max_race_branches: int = 0
+    max_stack_services: int = 0
+    audit_retention_days: int = 0
+    idle_cleanup_days: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PlanView:
+        raw_vcpus = data.get("max_active_vcpus")
+        raw_ram = data.get("max_active_ram_mib")
+        raw_cleanup = data.get("idle_cleanup_days")
+        return cls(
+            id=str(data.get("id", "")),
+            name=str(data.get("name", "")),
+            monthly_price_usd=float(data.get("monthly_price_usd", 0.0)),
+            included_credits_usd=float(data.get("included_credits_usd", 0.0)),
+            credits_recurring=bool(data.get("credits_recurring", False)),
+            max_concurrent_sandboxes=int(data.get("max_concurrent_sandboxes", 0)),
+            max_stored_sandboxes=int(data.get("max_stored_sandboxes", 0)),
+            max_size=str(data.get("max_size", "")),
+            allow_xlarge=bool(data.get("allow_xlarge", False)),
+            allowed_sizes=[str(s) for s in (data.get("allowed_sizes") or [])],
+            max_active_vcpus=int(raw_vcpus) if raw_vcpus is not None else None,
+            max_active_ram_mib=int(raw_ram) if raw_ram is not None else None,
+            max_manual_snapshots=int(data.get("max_manual_snapshots", 0)),
+            max_snapshot_storage_mib=int(data.get("max_snapshot_storage_mib", 0)),
+            max_volumes=int(data.get("max_volumes", 0)),
+            max_volume_size_gib=int(data.get("max_volume_size_gib", 0)),
+            max_volume_total_gib=int(data.get("max_volume_total_gib", 0)),
+            max_race_branches=int(data.get("max_race_branches", 0)),
+            max_stack_services=int(data.get("max_stack_services", 0)),
+            audit_retention_days=int(data.get("audit_retention_days", 0)),
+            idle_cleanup_days=int(raw_cleanup) if raw_cleanup is not None else None,
+        )
+
+
+@dataclass(slots=True)
+class BillingPlansResult:
+    current_plan: str
+    plans: list[PlanView] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BillingPlansResult:
+        return cls(
+            current_plan=str(data.get("current_plan", "")),
+            plans=[PlanView.from_dict(p) for p in (data.get("plans") or [])],
+        )
+
+
+@dataclass(slots=True)
 class BalanceSummary:
     starting_credits_usd: float
     spent_usd: float
@@ -934,9 +1001,28 @@ class BalanceSummary:
     total_running_secs: int
     per_sandbox: list[SandboxUsage] = field(default_factory=list)
     recent_entries: list[LedgerEntry] = field(default_factory=list)
+    org_id: str | None = None
+    billing_org_id: str | None = None
+    billing_org_name: str | None = None
+    plan_tier: str | None = None
+    max_concurrent_sandboxes: int | None = None
+    max_stored_sandboxes: int | None = None
+    max_active_vcpus: int | None = None
+    max_active_ram_mib: int | None = None
+    active_vcpus: int = 0
+    active_ram_mib: int = 0
+    stored_sandboxes: int = 0
+    allow_xlarge: bool | None = None
+    granted_credits_usd: float = 0.0
+    total_credits_usd: float = 0.0
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> BalanceSummary:
+        raw_max_conc = data.get("max_concurrent_sandboxes")
+        raw_max_stored = data.get("max_stored_sandboxes")
+        raw_max_vcpus = data.get("max_active_vcpus")
+        raw_max_ram = data.get("max_active_ram_mib")
+        raw_allow_xl = data.get("allow_xlarge")
         return cls(
             starting_credits_usd=float(data.get("starting_credits_usd", 0.0)),
             spent_usd=float(data.get("spent_usd", 0.0)),
@@ -950,6 +1036,20 @@ class BalanceSummary:
             total_running_secs=int(data.get("total_running_secs", 0)),
             per_sandbox=[SandboxUsage.from_dict(x) for x in (data.get("per_sandbox") or [])],
             recent_entries=[LedgerEntry.from_dict(x) for x in (data.get("recent_entries") or [])],
+            org_id=str(data["org_id"]) if data.get("org_id") is not None else None,
+            billing_org_id=str(data["billing_org_id"]) if data.get("billing_org_id") is not None else None,
+            billing_org_name=str(data["billing_org_name"]) if data.get("billing_org_name") is not None else None,
+            plan_tier=str(data["plan_tier"]) if data.get("plan_tier") is not None else None,
+            max_concurrent_sandboxes=int(raw_max_conc) if raw_max_conc is not None else None,
+            max_stored_sandboxes=int(raw_max_stored) if raw_max_stored is not None else None,
+            max_active_vcpus=int(raw_max_vcpus) if raw_max_vcpus is not None else None,
+            max_active_ram_mib=int(raw_max_ram) if raw_max_ram is not None else None,
+            active_vcpus=int(data.get("active_vcpus") or 0),
+            active_ram_mib=int(data.get("active_ram_mib") or 0),
+            stored_sandboxes=int(data.get("stored_sandboxes") or 0),
+            allow_xlarge=bool(raw_allow_xl) if raw_allow_xl is not None else None,
+            granted_credits_usd=float(data.get("granted_credits_usd", 0.0)),
+            total_credits_usd=float(data.get("total_credits_usd", 0.0)),
         )
 
 
@@ -1116,17 +1216,35 @@ class AuditLogRecord:
 class ConsoleBillingSummary:
     credits_remaining_usd: float
     current_burn_rate_usd_per_hr: float
+    active_vcpus: int = 0
+    active_ram_mib: int = 0
+    max_active_vcpus: int | None = None
+    max_active_ram_mib: int | None = None
+    stored_sandboxes: int = 0
+    max_stored_sandboxes: int | None = None
+    billing_org_id: str | None = None
+    billing_org_name: str | None = None
     free_tier_weekly_used_secs: int = 0
-    # None on paid plans, which have no weekly free-tier cap.
     free_tier_weekly_limit_secs: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ConsoleBillingSummary:
         rem = data.get("credits_remaining_usd", data.get("remaining_credits_usd", 0.0))
         raw_limit = data.get("free_tier_weekly_limit_secs")
+        raw_max_vcpus = data.get("max_active_vcpus")
+        raw_max_ram = data.get("max_active_ram_mib")
+        raw_max_stored = data.get("max_stored_sandboxes")
         return cls(
             credits_remaining_usd=float(rem),
             current_burn_rate_usd_per_hr=float(data.get("current_burn_rate_usd_per_hr", 0.0)),
+            active_vcpus=int(data.get("active_vcpus") or 0),
+            active_ram_mib=int(data.get("active_ram_mib") or 0),
+            max_active_vcpus=int(raw_max_vcpus) if raw_max_vcpus is not None else None,
+            max_active_ram_mib=int(raw_max_ram) if raw_max_ram is not None else None,
+            stored_sandboxes=int(data.get("stored_sandboxes") or 0),
+            max_stored_sandboxes=int(raw_max_stored) if raw_max_stored is not None else None,
+            billing_org_id=str(data["billing_org_id"]) if data.get("billing_org_id") is not None else None,
+            billing_org_name=str(data["billing_org_name"]) if data.get("billing_org_name") is not None else None,
             free_tier_weekly_used_secs=int(data.get("free_tier_weekly_used_secs") or 0),
             free_tier_weekly_limit_secs=int(raw_limit) if raw_limit is not None else None,
         )

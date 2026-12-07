@@ -15,6 +15,7 @@ from .models import (
     ApiKeyView,
     AuditLogRecord,
     BalanceSummary,
+    BillingPlansResult,
     BrowserStartResult,
     BudgetRule,
     CancelRaceResult,
@@ -266,6 +267,11 @@ class Ring0Client:
         """GET /api/v1/console/overview."""
         data = self._request("GET", "/console/overview")
         return ConsoleOverview.from_dict(data)
+
+    def get_billing_plans(self) -> BillingPlansResult:
+        """GET /api/v1/billing/plans (unauthenticated)."""
+        data = self._request("GET", "/billing/plans", auth=False)
+        return BillingPlansResult.from_dict(data)
 
     def get_balance(self) -> BalanceSummary:
         """GET /api/v1/billing/balance."""

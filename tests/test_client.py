@@ -116,6 +116,39 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
         if method == "GET" and pathname == "/api/v1/health":
             return self._send_json(200, {"status": "ok", "service": "ring0-api", "version": "0.1.0"})
 
+        if method == "GET" and pathname == "/api/v1/billing/plans":
+            return self._send_json(
+                200,
+                {
+                    "current_plan": "free",
+                    "plans": [
+                        {
+                            "id": "free",
+                            "name": "Free",
+                            "monthly_price_usd": 0.0,
+                            "included_credits_usd": 2.0,
+                            "credits_recurring": False,
+                            "max_concurrent_sandboxes": 3,
+                            "max_stored_sandboxes": 5,
+                            "max_active_vcpus": 4,
+                            "max_active_ram_mib": 8192,
+                            "max_size": "default",
+                            "allow_xlarge": False,
+                            "allowed_sizes": ["micro", "small", "default"],
+                            "max_manual_snapshots": 3,
+                            "max_snapshot_storage_mib": 15360,
+                            "max_volumes": 1,
+                            "max_volume_size_gib": 10,
+                            "max_volume_total_gib": 10,
+                            "max_race_branches": 2,
+                            "max_stack_services": 3,
+                            "audit_retention_days": 7,
+                            "idle_cleanup_days": 14,
+                        }
+                    ],
+                },
+            )
+
         if self.headers.get("Authorization") != f"Bearer {VALID_KEY}":
             return self._send_json(
                 401,
@@ -376,6 +409,12 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
             return self._send_json(
                 200,
                 {
+                    "plan_tier": "indie",
+                    "max_concurrent_sandboxes": 15,
+                    "max_stored_sandboxes": 50,
+                    "active_vcpus": 1,
+                    "active_ram_mib": 2048,
+                    "stored_sandboxes": 2,
                     "starting_credits_usd": 20.0,
                     "spent_usd": 0.009,
                     "settled_spent_usd": 0.009,
@@ -1112,9 +1151,66 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
             return self._send_json(
                 200, {"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "r0-ed25519-py", "x": "abc"}]}
             )
+        if method == "GET" and p == "/api/v1/billing/plans":
+            return self._send_json(
+                200,
+                {
+                    "current_plan": "free",
+                    "plans": [
+                        {
+                            "id": "free",
+                            "name": "Free",
+                            "monthly_price_usd": 0.0,
+                            "included_credits_usd": 2.0,
+                            "credits_recurring": False,
+                            "max_concurrent_sandboxes": 3,
+                            "max_stored_sandboxes": 5,
+                            "max_active_vcpus": 4,
+                            "max_active_ram_mib": 8192,
+                            "max_size": "default",
+                            "allow_xlarge": False,
+                            "allowed_sizes": ["micro", "small", "default"],
+                            "max_manual_snapshots": 3,
+                            "max_snapshot_storage_mib": 15360,
+                            "max_volumes": 1,
+                            "max_volume_size_gib": 10,
+                            "max_volume_total_gib": 10,
+                            "max_race_branches": 2,
+                            "max_stack_services": 3,
+                            "audit_retention_days": 7,
+                            "idle_cleanup_days": 14,
+                        }
+                    ],
+                },
+            )
 
         if self.headers.get("Authorization") != f"Bearer {VALID_KEY}":
             return self._send_json(401, {"error": "unauthorized", "message": "missing token"})
+
+        if method == "GET" and p == "/api/v1/billing/balance":
+            return self._send_json(
+                200,
+                {
+                    "plan_tier": "indie",
+                    "max_concurrent_sandboxes": 15,
+                    "max_stored_sandboxes": 50,
+                    "active_vcpus": 1,
+                    "active_ram_mib": 2048,
+                    "stored_sandboxes": 2,
+                    "starting_credits_usd": 20.0,
+                    "spent_usd": 0.0,
+                    "settled_spent_usd": 0.0,
+                    "accrued_unsettled_usd": 0.0,
+                    "remaining_credits_usd": 20.0,
+                    "running_sandboxes": 1,
+                    "hibernated_sandboxes": 1,
+                    "stopped_sandboxes": 0,
+                    "current_burn_rate_usd_per_hr": 0.009,
+                    "total_running_secs": 0,
+                    "per_sandbox": [],
+                    "recent_entries": [],
+                },
+            )
 
         sbx = _sample_sandbox(
             id="sbx-1",
@@ -1449,6 +1545,17 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(self.client.list_github_actions_integrations(), [])
         self.assertEqual(self.client.list_all_gha_jobs(limit=10, offset=0), [])
         self.assertEqual(self.client.get_gha_job_detail("job-1")["status"], "completed")
+        plans = self.client.get_billing_plans()
+        self.assertEqual(plans.current_plan, "free")
+        self.assertEqual(plans.plans[0].included_credits_usd, 2.0)
+        self.assertEqual(plans.plans[0].max_stored_sandboxes, 5)
+        self.assertEqual(plans.plans[0].max_active_vcpus, 4)
+        self.assertEqual(plans.plans[0].max_volume_total_gib, 10)
+        bal = self.client.get_balance()
+        self.assertEqual(bal.plan_tier, "indie")
+        self.assertEqual(bal.max_concurrent_sandboxes, 15)
+        self.assertEqual(bal.max_stored_sandboxes, 50)
+        self.assertEqual(bal.stored_sandboxes, 2)
 
 
 if __name__ == "__main__":
