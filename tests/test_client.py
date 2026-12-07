@@ -29,11 +29,16 @@ from ring0_sdk import (  # noqa: E402
     BudgetRule,
     ConsoleOverview,
     CredentialRule,
+    DsseEnvelope,
     ExecResult,
+    GitPushRule,
     NetworkPolicy,
+    PostgresProxyRule,
     Ring0Client,
     Ring0Error,
     ScreenshotResult,
+    StackServiceSpec,
+    VolumeMountSpec,
 )
 
 VALID_KEY = "ring0_py_test_key"
@@ -1065,6 +1070,385 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertIsNone(overview.billing.free_tier_weekly_limit_secs)
         self.assertEqual(overview.billing.free_tier_weekly_used_secs, 0)
         self.assertAlmostEqual(overview.billing.credits_remaining_usd, 99.5)
+
+
+class _ParityMockServer(ThreadingHTTPServer):
+    def __init__(self) -> None:
+        self.recorded: list[dict[str, Any]] = []
+        super().__init__(("127.0.0.1", 0), _ParityMockHandler)
+
+
+class _ParityMockHandler(BaseHTTPRequestHandler):
+    server: _ParityMockServer  # type: ignore[assignment]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, status: int, data: Any) -> None:
+        body = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw_body = self.rfile.read(length) if length > 0 else b""
+        body_json = json.loads(raw_body.decode("utf-8")) if raw_body else None
+        self.server.recorded.append(
+            {
+                "method": method,
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "body": body_json,
+            }
+        )
+
+        parsed = urllib.parse.urlparse(self.path)
+        p = parsed.path
+
+        if method == "GET" and p == "/api/v1/.well-known/ring0-receipt-keys.json":
+            return self._send_json(
+                200, {"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "r0-ed25519-py", "x": "abc"}]}
+            )
+
+        if self.headers.get("Authorization") != f"Bearer {VALID_KEY}":
+            return self._send_json(401, {"error": "unauthorized", "message": "missing token"})
+
+        sbx = _sample_sandbox(
+            id="sbx-1",
+            attached_volumes=[
+                {
+                    "volume_id": "vol-1",
+                    "volume_slug": "monorepo",
+                    "revision": "v1",
+                    "mount_path": "/workspace",
+                    "read_only": False,
+                    "volume_index": 0,
+                }
+            ],
+        )
+        rcpt = {
+            "id": "rcpt-py-1",
+            "org_id": "org-1",
+            "sandbox_id": "sbx-1",
+            "trigger": "manual",
+            "key_id": "r0-ed25519-py",
+            "payload_sha256": "deadbeef",
+            "issued_at": "2026-12-07T00:00:00Z",
+            "envelope": {
+                "payloadType": "application/vnd.ring0.execution-receipt+json",
+                "payload": "e30=",
+                "signatures": [{"keyid": "r0-ed25519-py", "sig": "sig"}],
+            },
+            "receipt": {"receipt_id": "rcpt-py-1", "sandbox_id": "sbx-1"},
+        }
+        race = {
+            "race": {
+                "id": "race-1",
+                "org_id": "org-1",
+                "source_sandbox_id": "sbx-1",
+                "name": "solve",
+                "status": "running",
+                "budget_group_id": "bg-1",
+                "max_compute_cost_usd": 1.5,
+                "branch_ids": ["sbx-b1", "sbx-b2"],
+            },
+            "branches": [sbx],
+            "total_compute_cost_usd": 0.08,
+        }
+        stack = {
+            "stack": {
+                "id": "stk-1",
+                "org_id": "org-1",
+                "name": "app-mesh",
+                "vlan_id": "vlan-1",
+                "node_id": "ny2-01",
+                "members": [{"service_name": "agent", "sandbox_id": "sbx-1"}],
+            },
+            "members": [
+                {
+                    "service_name": "agent",
+                    "internal_hostname": "agent.internal",
+                    "sandbox_id": "sbx-1",
+                    "sandbox": sbx,
+                }
+            ],
+        }
+        vol = {
+            "id": "vol-1",
+            "org_id": "org-1",
+            "name": "monorepo",
+            "slug": "monorepo",
+            "node_id": "ny2-01",
+            "region": "us-east",
+            "size_gib": 50,
+            "latest_revision": "v2",
+            "revisions": [{"revision": "v2", "source_sandbox_id": "sbx-1"}],
+            "attached_sandbox_ids": ["sbx-1"],
+        }
+
+        if method == "DELETE" and (
+            p.startswith("/api/v1/environments/")
+            or p.startswith("/api/v1/webhooks/")
+            or p.startswith("/api/v1/api-keys/")
+        ):
+            self.send_response(204)
+            self.end_headers()
+            return
+        if method == "POST" and p == "/api/v1/ws/ticket":
+            return self._send_json(200, {"ticket": "wst_1", "expires_in_secs": 60, "ws_url": "wss://api.ring0.run/api/v1/ws?ticket=wst_1"})
+        if method == "POST" and p == "/api/v1/sandboxes":
+            return self._send_json(201, sbx)
+        if method == "POST" and p == "/api/v1/sandboxes/sbx-1/recover":
+            return self._send_json(201, sbx)
+        if method == "GET" and p == "/api/v1/sandboxes/sbx-1/metrics":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "range": "24h", "points": [], "top_processes": [], "latest": None})
+        if method == "POST" and p == "/api/v1/sandboxes/sbx-1/approvals/apr-1":
+            return self._send_json(200, {"resolved": True, "approval_id": "apr-1", "approved": True, "woke_sandbox": True, "wake_ms": 290})
+        if p == "/api/v1/sandboxes/sbx-1/network-policy/observations":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "outbound": "learn", "auto_locked": False, "allow_domains": [], "observed_domains": [], "blocked_domains": [], "suggested_wildcards": []})
+        if p == "/api/v1/sandboxes/sbx-1/network-policy/lock":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "outbound": "allow", "allow_domains": ["api.github.com"]})
+        if p == "/api/v1/sandboxes/sbx-1/network-policy/allow-domain":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "outbound": "allow", "domain": "*.github.com", "allow_domains": ["*.github.com"]})
+        if p == "/api/v1/sandboxes/sbx-1/network-policy/relearn":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "outbound": "learn", "learn_window_secs": 3600, "allow_domains": []})
+        if p == "/api/v1/sandboxes/sbx-1/browser":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "websocket_port": 6081, "cdp_port": 9222, "display": ":100"} if method == "POST" else {"stopped": True})
+        if p == "/api/v1/sandboxes/sbx-1/desktop/record":
+            return self._send_json(200, {"sandbox_id": "sbx-1", "recording": method != "DELETE", "stopped": method == "DELETE", "target": "desktop", "output_path": "/tmp/out.mp4", "fps": 30})
+        if method == "POST" and p == "/api/v1/sandboxes/sbx-1/receipt":
+            return self._send_json(201, rcpt)
+        if method == "GET" and p in ("/api/v1/sandboxes/sbx-1/receipts", "/api/v1/receipts"):
+            return self._send_json(200, {"receipts": [rcpt]})
+        if method == "GET" and p == "/api/v1/receipts/rcpt-py-1":
+            return self._send_json(200, rcpt)
+        if method == "POST" and p == "/api/v1/receipts/verify":
+            return self._send_json(200, {"valid": True, "key_id": "r0-ed25519-py", "payload_sha256": "deadbeef", "receipt": rcpt["receipt"]})
+        if method == "POST" and p == "/api/v1/sandboxes/sbx-1/race":
+            return self._send_json(201, race)
+        if method == "GET" and p == "/api/v1/races":
+            return self._send_json(200, {"races": [race]})
+        if method == "GET" and p == "/api/v1/races/race-1":
+            return self._send_json(200, race)
+        if method == "GET" and p == "/api/v1/races/race-1/diffs":
+            return self._send_json(200, {"race_id": "race-1", "path": "/workspace", "diffs": []})
+        if method == "POST" and p == "/api/v1/races/race-1/promote":
+            return self._send_json(200, {"race": race["race"], "winner": sbx, "receipt": rcpt, "reaped_sandbox_ids": ["sbx-b2"]})
+        if method == "DELETE" and p == "/api/v1/races/race-1":
+            return self._send_json(200, {"race": race["race"], "reaped_sandbox_ids": []})
+        if method == "POST" and p == "/api/v1/stacks":
+            return self._send_json(201, stack)
+        if method == "GET" and p == "/api/v1/stacks":
+            return self._send_json(200, {"stacks": [stack]})
+        if p.startswith("/api/v1/stacks/stk-1"):
+            if method == "DELETE":
+                return self._send_json(200, {"deleted": True, "stack_id": "stk-1", "destroyed_sandbox_ids": ["sbx-1"]})
+            return self._send_json(200, stack)
+        if method == "POST" and p == "/api/v1/volumes":
+            return self._send_json(201, vol)
+        if method == "GET" and p == "/api/v1/volumes":
+            return self._send_json(200, {"volumes": [vol]})
+        if p.startswith("/api/v1/volumes/monorepo"):
+            if method == "DELETE":
+                return self._send_json(200, {"deleted": True, "volume_id": "vol-1"})
+            return self._send_json(200, vol)
+        if p == "/api/v1/vlans":
+            v = {"id": "v-1", "org_id": "org-1", "slug": "mesh", "name": "Mesh", "cidr": "10.90.0.0/24", "is_default": False}
+            return self._send_json(200, {"vlans": [v]} if method == "GET" else {"vlan": v})
+        if p == "/api/v1/vlans/mesh":
+            return self._send_json(200, {"deleted": True, "vlan_id": "v-1", "slug": "mesh"})
+        if p == "/api/v1/sandboxes/sbx-1/vlan":
+            return self._send_json(200, {"sandbox": sbx})
+        if p == "/api/v1/environments":
+            return self._send_json(200, [])
+        if p == "/api/v1/environments/dev":
+            return self._send_json(200, {"name": "dev", "repos": [], "env_vars": {}, "secret_files": [], "setup_script": "", "safe_for_third_parties": False})
+        if p == "/api/v1/webhooks":
+            return self._send_json(200, [] if method == "GET" else {"id": "wh-1", "url": "https://example.com/hook", "events": ["approval.required"], "enabled": True})
+        if p == "/api/v1/webhooks/wh-1/rotate":
+            return self._send_json(200, {"id": "wh-1", "url": "https://example.com/hook", "events": ["approval.required"], "enabled": True, "secret": "whsec_2"})
+        if p == "/api/v1/api-keys":
+            return self._send_json(200, [] if method == "GET" else {"id": "k-1", "name": "ci", "key_prefix": "r0_abc", "auto_scope_mode": "learning"})
+        if p.startswith("/api/v1/api-keys/k-1/"):
+            return self._send_json(200, {"id": "k-1", "name": "ci", "key_prefix": "r0_abc", "auto_scope_mode": "locked", "scopes": ["sandboxes:read"]})
+        if p == "/api/v1/orgs":
+            org = {"id": "org-2", "slug": "team", "name": "Team", "role": "owner", "is_primary": False, "is_active": False, "plan_tier": "pro"}
+            return self._send_json(200, {"active_org_id": "org-1", "orgs": [org]} if method == "GET" else {"org": org})
+        if p == "/api/v1/orgs/org-2":
+            org = {"id": "org-2", "slug": "team", "name": "Team 2", "role": "owner", "is_primary": False, "is_active": False, "plan_tier": "pro"}
+            return self._send_json(200, {"org": org} if method == "PATCH" else {"deleted": True, "org_id": "org-2", "active_org_id": "org-1"})
+        if p == "/api/v1/orgs/active":
+            return self._send_json(200, {"active_org_id": "org-2", "org": None, "orgs": []})
+        if p.startswith("/api/v1/integrations/github-actions"):
+            if p.endswith("/jobs"):
+                return self._send_json(200, {"jobs": []})
+            if "/jobs/" in p:
+                return self._send_json(200, {"id": "job-1", "status": "completed"})
+            return self._send_json(200, {"integrations": []} if method == "GET" and p.endswith("github-actions") else {"id": "int-1", "deleted": True})
+        return self._send_json(404, {"error": "not_found", "message": f"unknown {method} {p}"})
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")
+
+    def do_PUT(self) -> None:
+        self._handle("PUT")
+
+    def do_PATCH(self) -> None:
+        self._handle("PATCH")
+
+    def do_DELETE(self) -> None:
+        self._handle("DELETE")
+
+
+class TestApiParity(unittest.TestCase):
+    server: _ParityMockServer
+    thread: threading.Thread
+    client: Ring0Client
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = _ParityMockServer()
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        host, port = cls.server.server_address
+        cls.client = Ring0Client(api_url=f"http://{host}:{port}", api_key=VALID_KEY)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def test_full_api_parity_surface(self) -> None:
+        # Create sandbox with volumes, vlan, hibernate-on-approval-hold, and wire rules
+        sbx = self.client.create_sandbox(
+            name="agent-1",
+            vlan="mesh",
+            volumes=[VolumeMountSpec(volume="monorepo", revision="v1", mount_path="/workspace")],
+            network_policy=NetworkPolicy(
+                outbound="allow",
+                allow_domains=["github.com"],
+                approvals=[ApprovalRule(id="deploy", domain="api.prod.example", hibernate_after_secs=60)],
+                git_rules=[GitPushRule(domain="github.com", protected_refs=["refs/heads/main"])],
+                postgres_rules=[
+                    PostgresProxyRule(
+                        upstream_host="db.internal",
+                        upstream_database="staging",
+                        upstream_user="readonly",
+                        upstream_password="secret:PG_PASS",
+                        upstream_tls=True,
+                        mode="approve_writes",
+                    )
+                ],
+                budget_group_id="bg-1",
+            ),
+        )
+        self.assertEqual(sbx.attached_volumes[0].volume_slug, "monorepo")
+        self.assertEqual(self.server.recorded[-1]["body"]["vlan"], "mesh")
+        self.assertEqual(len(self.server.recorded[-1]["body"]["volumes"]), 1)
+
+        # Approval wake telemetry + WS ticket + recover + metrics
+        resolved = self.client.resolve_approval("sbx-1", "apr-1", approved=True)
+        self.assertTrue(resolved.woke_sandbox)
+        self.assertEqual(resolved.wake_ms, 290)
+        self.assertEqual(self.client.create_ws_ticket().ticket, "wst_1")
+        self.assertEqual(self.client.recover_sandbox("sbx-1", snapshot_id="snap-1").id, "sbx-1")
+        self.assertEqual(self.client.get_sandbox_metrics("sbx-1", range="24h").range, "24h")
+
+        # Signed execution receipts (JWKS unauthenticated)
+        jwks = self.client.get_receipt_jwks()
+        self.assertEqual(jwks.keys[0].kid, "r0-ed25519-py")
+        self.assertIsNone(self.server.recorded[-1]["auth"])
+        issued = self.client.issue_sandbox_receipt("sbx-1", workspace_diff_sha256="deadbeef")
+        self.assertEqual(issued.id, "rcpt-py-1")
+        self.assertEqual(len(self.client.list_sandbox_receipts("sbx-1", limit=10)), 1)
+        self.assertEqual(len(self.client.list_org_receipts(limit=10)), 1)
+        self.assertEqual(self.client.get_receipt("rcpt-py-1").key_id, "r0-ed25519-py")
+        verified = self.client.verify_receipt_envelope(issued.envelope)
+        self.assertTrue(verified.valid)
+        self.assertIsInstance(issued.envelope, DsseEnvelope)
+
+        # Races
+        race = self.client.start_race(
+            "sbx-1",
+            count=2,
+            name="solve",
+            max_compute_cost_usd=1.5,
+            budgets=[BudgetRule(id="b1", domain="api.openai.com", max_requests=10, window_secs=60)],
+        )
+        self.assertEqual(race.race.id, "race-1")
+        self.assertEqual(len(self.client.list_races()), 1)
+        self.assertAlmostEqual(self.client.get_race("race-1").total_compute_cost_usd, 0.08)
+        self.assertEqual(self.client.get_race_diffs("race-1", path="/workspace/src").race_id, "race-1")
+        promoted = self.client.promote_race("race-1", winner_sandbox_id="sbx-b1")
+        self.assertEqual(promoted.reaped_sandbox_ids, ["sbx-b2"])
+        self.client.cancel_race("race-1", keep_branches=True)
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/races/race-1?keep_branches=true")
+
+        # Stacks
+        stk = self.client.create_stack(
+            name="app-mesh",
+            services=[StackServiceSpec(name="agent", size="default")],
+        )
+        self.assertEqual(stk.stack.id, "stk-1")
+        self.assertEqual(len(self.client.list_stacks()), 1)
+        self.assertEqual(self.client.get_stack("stk-1").members[0].internal_hostname, "agent.internal")
+        self.client.hibernate_stack("stk-1")
+        self.client.wake_stack("stk-1")
+        self.client.fork_stack("stk-1", name="app-mesh-copy", mode="live_ram_and_disk")
+        self.assertTrue(self.client.delete_stack("stk-1")["deleted"])
+
+        # CoW Base Volumes
+        vol = self.client.create_volume(name="monorepo", size_gib=50)
+        self.assertEqual(vol.slug, "monorepo")
+        self.assertEqual(len(self.client.list_volumes()), 1)
+        self.assertEqual(self.client.get_volume("monorepo").latest_revision, "v2")
+        self.client.snapshot_volume("monorepo", sandbox_id="sbx-1", revision="v2")
+        self.assertTrue(self.client.delete_volume("monorepo")["deleted"])
+
+        # Auto-tighten network policy, browser/recording, VLANs, envs, webhooks, API keys, orgs, GHA
+        self.assertEqual(self.client.get_network_policy_observations("sbx-1").outbound, "learn")
+        self.assertEqual(self.client.lock_network_policy("sbx-1")["outbound"], "allow")
+        self.assertEqual(self.client.allow_network_policy_domain("sbx-1", "*.github.com")["domain"], "*.github.com")
+        self.assertEqual(self.client.relearn_network_policy("sbx-1", window_secs=3600)["outbound"], "learn")
+        self.assertEqual(self.client.start_browser("sbx-1", url="https://example.com").cdp_port, 9222)
+        self.assertTrue(self.client.stop_browser("sbx-1").stopped)
+        self.assertTrue(self.client.start_desktop_recording("sbx-1", target="desktop", fps=30).recording)
+        self.assertEqual(self.client.get_desktop_recording_status("sbx-1", target="desktop").target, "desktop")
+        self.assertTrue(self.client.stop_desktop_recording("sbx-1", target="desktop").stopped)
+        self.assertEqual(len(self.client.list_vlans()), 1)
+        self.assertEqual(self.client.create_vlan(name="Mesh", slug="mesh").slug, "mesh")
+        self.assertEqual(self.client.attach_sandbox_vlan("sbx-1", "mesh").id, "sbx-1")
+        self.assertEqual(self.client.detach_sandbox_vlan("sbx-1").id, "sbx-1")
+        self.assertTrue(self.client.delete_vlan("mesh")["deleted"])
+        self.assertEqual(self.client.list_environments(), [])
+        self.assertEqual(self.client.get_environment("dev").name, "dev")
+        self.assertIsNone(self.client.delete_environment("dev"))
+        self.assertEqual(self.client.list_webhooks(), [])
+        self.assertEqual(self.client.create_webhook(url="https://example.com/hook", events=["approval.required"]).id, "wh-1")
+        self.assertEqual(self.client.rotate_webhook("wh-1").secret, "whsec_2")
+        self.assertIsNone(self.client.delete_webhook("wh-1"))
+        self.assertEqual(self.client.list_api_keys(), [])
+        self.assertEqual(self.client.create_api_key(name="ci", auto_scope_days=7).auto_scope_mode, "learning")
+        self.assertEqual(self.client.lock_api_key("k-1", scopes=["sandboxes:read"]).auto_scope_mode, "locked")
+        self.assertEqual(self.client.relearn_api_key("k-1", window_days=7).id, "k-1")
+        self.assertEqual(self.client.update_api_key_scopes("k-1", add_scopes=["sandboxes:exec"]).id, "k-1")
+        self.assertIsNone(self.client.revoke_api_key("k-1"))
+        active_org, orgs = self.client.list_orgs()
+        self.assertEqual(active_org, "org-1")
+        self.assertEqual(len(orgs), 1)
+        self.assertEqual(self.client.create_org(name="Team").slug, "team")
+        self.assertEqual(self.client.update_org("org-2", name="Team 2").name, "Team 2")
+        self.assertEqual(self.client.set_active_org("org-2")["active_org_id"], "org-2")
+        self.assertTrue(self.client.delete_org("org-2")["deleted"])
+        self.assertEqual(self.client.list_github_actions_integrations(), [])
+        self.assertEqual(self.client.list_all_gha_jobs(limit=10, offset=0), [])
+        self.assertEqual(self.client.get_gha_job_detail("job-1")["status"], "completed")
 
 
 if __name__ == "__main__":

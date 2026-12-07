@@ -84,9 +84,10 @@ class ApprovalRule:
     path_prefix: str = ""
     webhook_url: str = ""
     timeout_secs: int = 300
+    hibernate_after_secs: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "domain": self.domain,
             "methods": list(self.methods),
@@ -94,6 +95,9 @@ class ApprovalRule:
             "webhook_url": self.webhook_url,
             "timeout_secs": int(self.timeout_secs),
         }
+        if self.hibernate_after_secs:
+            out["hibernate_after_secs"] = int(self.hibernate_after_secs)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ApprovalRule:
@@ -104,6 +108,108 @@ class ApprovalRule:
             path_prefix=str(data.get("path_prefix") or ""),
             webhook_url=str(data.get("webhook_url") or ""),
             timeout_secs=int(data.get("timeout_secs", 300)),
+            hibernate_after_secs=int(data.get("hibernate_after_secs", 0)),
+        )
+
+
+@dataclass(slots=True)
+class GitPushRule:
+    domain: str
+    id: str = ""
+    repo_prefix: str = ""
+    allow_ref_prefixes: list[str] = field(default_factory=list)
+    protected_refs: list[str] = field(default_factory=list)
+    require_approval_on_protected: bool = True
+    require_approval_on_delete: bool = True
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "domain": self.domain,
+            "repo_prefix": self.repo_prefix,
+            "allow_ref_prefixes": list(self.allow_ref_prefixes),
+            "protected_refs": list(self.protected_refs),
+            "require_approval_on_protected": bool(self.require_approval_on_protected),
+            "require_approval_on_delete": bool(self.require_approval_on_delete),
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GitPushRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            domain=str(data["domain"]),
+            repo_prefix=str(data.get("repo_prefix") or ""),
+            allow_ref_prefixes=list(data.get("allow_ref_prefixes") or []),
+            protected_refs=list(data.get("protected_refs") or []),
+            require_approval_on_protected=bool(data.get("require_approval_on_protected", True)),
+            require_approval_on_delete=bool(data.get("require_approval_on_delete", True)),
+            approval_timeout_secs=int(data.get("approval_timeout_secs", 300)),
+            approval_hibernate_after_secs=int(data.get("approval_hibernate_after_secs", 0)),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
+class PostgresProxyRule:
+    upstream_host: str
+    id: str = ""
+    host_alias: str = ""
+    listen_port: int = 5432
+    upstream_port: int = 5432
+    upstream_database: str = ""
+    upstream_user: str = ""
+    upstream_password: str = ""
+    upstream_tls: bool = True
+    dummy_user: str = ""
+    dummy_password: str = ""
+    mode: str = "approve_writes"
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "upstream_database": self.upstream_database,
+            "upstream_user": self.upstream_user,
+            "upstream_password": self.upstream_password,
+            "upstream_tls": bool(self.upstream_tls),
+            "dummy_user": self.dummy_user,
+            "dummy_password": self.dummy_password,
+            "mode": self.mode,
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PostgresProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or ""),
+            listen_port=int(data.get("listen_port", 5432)),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port", 5432)),
+            upstream_database=str(data.get("upstream_database") or ""),
+            upstream_user=str(data.get("upstream_user") or ""),
+            upstream_password=str(data.get("upstream_password") or ""),
+            upstream_tls=bool(data.get("upstream_tls", True)),
+            dummy_user=str(data.get("dummy_user") or ""),
+            dummy_password=str(data.get("dummy_password") or ""),
+            mode=str(data.get("mode") or "approve_writes"),
+            approval_timeout_secs=int(data.get("approval_timeout_secs", 300)),
+            approval_hibernate_after_secs=int(data.get("approval_hibernate_after_secs", 0)),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
         )
 
 
@@ -115,9 +221,17 @@ class NetworkPolicy:
     credentials: list[CredentialRule] = field(default_factory=list)
     budgets: list[BudgetRule] = field(default_factory=list)
     approvals: list[ApprovalRule] = field(default_factory=list)
+    git_rules: list[GitPushRule] = field(default_factory=list)
+    postgres_rules: list[PostgresProxyRule] = field(default_factory=list)
+    budget_group_id: str | None = None
+    learn_window_secs: int | None = None
+    learn_started_unix: int | None = None
+    learn_until_unix: int | None = None
+    auto_locked_unix: int | None = None
+    observed_domains: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "outbound": self.outbound,
             "inbound": self.inbound,
             "allow_domains": list(self.allow_domains),
@@ -131,6 +245,20 @@ class NetworkPolicy:
                 a.to_dict() if isinstance(a, ApprovalRule) else dict(a) for a in self.approvals
             ],
         }
+        if self.git_rules:
+            out["git_rules"] = [
+                g.to_dict() if isinstance(g, GitPushRule) else dict(g) for g in self.git_rules
+            ]
+        if self.postgres_rules:
+            out["postgres_rules"] = [
+                p.to_dict() if isinstance(p, PostgresProxyRule) else dict(p)
+                for p in self.postgres_rules
+            ]
+        if self.budget_group_id is not None:
+            out["budget_group_id"] = self.budget_group_id
+        if self.learn_window_secs is not None:
+            out["learn_window_secs"] = int(self.learn_window_secs)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicy:
@@ -141,6 +269,65 @@ class NetworkPolicy:
             credentials=[CredentialRule.from_dict(c) for c in (data.get("credentials") or [])],
             budgets=[BudgetRule.from_dict(b) for b in (data.get("budgets") or [])],
             approvals=[ApprovalRule.from_dict(a) for a in (data.get("approvals") or [])],
+            git_rules=[GitPushRule.from_dict(g) for g in (data.get("git_rules") or [])],
+            postgres_rules=[
+                PostgresProxyRule.from_dict(p) for p in (data.get("postgres_rules") or [])
+            ],
+            budget_group_id=data.get("budget_group_id"),
+            learn_window_secs=(
+                int(data["learn_window_secs"]) if data.get("learn_window_secs") is not None else None
+            ),
+            learn_started_unix=(
+                int(data["learn_started_unix"])
+                if data.get("learn_started_unix") is not None
+                else None
+            ),
+            learn_until_unix=(
+                int(data["learn_until_unix"]) if data.get("learn_until_unix") is not None else None
+            ),
+            auto_locked_unix=(
+                int(data["auto_locked_unix"]) if data.get("auto_locked_unix") is not None else None
+            ),
+            observed_domains=list(data.get("observed_domains") or []),
+        )
+
+
+@dataclass(slots=True)
+class VolumeMountSpec:
+    volume: str
+    mount_path: str
+    revision: str | None = None
+    read_only: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "volume": self.volume,
+            "mount_path": self.mount_path,
+            "read_only": bool(self.read_only),
+        }
+        if self.revision is not None:
+            out["revision"] = self.revision
+        return out
+
+
+@dataclass(slots=True)
+class SandboxAttachedVolume:
+    volume_id: str
+    volume_slug: str
+    revision: str
+    mount_path: str
+    read_only: bool
+    volume_index: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SandboxAttachedVolume:
+        return cls(
+            volume_id=str(data.get("volume_id", "")),
+            volume_slug=str(data.get("volume_slug", "")),
+            revision=str(data.get("revision", "")),
+            mount_path=str(data.get("mount_path", "")),
+            read_only=bool(data.get("read_only", False)),
+            volume_index=int(data.get("volume_index", 0)),
         )
 
 
@@ -156,6 +343,21 @@ class HealthStatus:
             status=str(data.get("status", "")),
             service=str(data.get("service", "")),
             version=str(data.get("version", "")),
+        )
+
+
+@dataclass(slots=True)
+class WsTicketResult:
+    ticket: str
+    expires_in_secs: int
+    ws_url: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WsTicketResult:
+        return cls(
+            ticket=str(data.get("ticket", "")),
+            expires_in_secs=int(data.get("expires_in_secs", 0)),
+            ws_url=str(data.get("ws_url", "")),
         )
 
 
@@ -178,9 +380,17 @@ class Sandbox:
     guest_ip: str | None = None
     ttl_action: str = "stop"
     cost_usd: float = 0.0
+    network_policy: NetworkPolicy | None = None
+    vlan_id: str | None = None
+    vlan_slug: str | None = None
+    vlan_ip: str | None = None
+    internal_dns: str | None = None
+    attached_volumes: list[SandboxAttachedVolume] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Sandbox:
+        raw_pol = data.get("network_policy")
+        pol = NetworkPolicy.from_dict(raw_pol) if isinstance(raw_pol, Mapping) else None
         return cls(
             id=str(data["id"]),
             name=data.get("name"),
@@ -197,8 +407,78 @@ class Sandbox:
             hard_ttl_secs=int(data.get("hard_ttl_secs", 86400)),
             ttl_action=str(data.get("ttl_action", "stop")),
             cost_usd=float(data.get("cost_usd", 0.0) or 0.0),
+            network_policy=pol,
+            vlan_id=data.get("vlan_id"),
+            vlan_slug=data.get("vlan_slug"),
+            vlan_ip=data.get("vlan_ip"),
+            internal_dns=data.get("internal_dns"),
+            attached_volumes=[
+                SandboxAttachedVolume.from_dict(v) for v in (data.get("attached_volumes") or [])
+            ],
             last_state_change_unix=int(data.get("last_state_change_unix", 0)),
             created_at=str(data.get("created_at", "")),
+        )
+
+
+@dataclass(slots=True)
+class ProcessMetric:
+    pid: int
+    name: str
+    cpu_pct: float
+    ram_mb: float
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcessMetric:
+        return cls(
+            pid=int(data.get("pid", 0)),
+            name=str(data.get("name", "")),
+            cpu_pct=float(data.get("cpu_pct", 0.0)),
+            ram_mb=float(data.get("ram_mb", 0.0)),
+        )
+
+
+@dataclass(slots=True)
+class SandboxMetricPoint:
+    ts: int
+    cpu_pct: float
+    ram_used_mib: float
+    ram_total_mib: float
+    disk_used_gib: float
+    disk_total_gib: float
+    io_read_kbps: float
+    io_write_kbps: float
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SandboxMetricPoint:
+        return cls(
+            ts=int(data.get("ts", data.get("sampled_at", 0))),
+            cpu_pct=float(data.get("cpu_pct", 0.0)),
+            ram_used_mib=float(data.get("ram_used_mib", 0.0)),
+            ram_total_mib=float(data.get("ram_total_mib", 0.0)),
+            disk_used_gib=float(data.get("disk_used_gib", 0.0)),
+            disk_total_gib=float(data.get("disk_total_gib", 0.0)),
+            io_read_kbps=float(data.get("io_read_kbps", 0.0)),
+            io_write_kbps=float(data.get("io_write_kbps", 0.0)),
+        )
+
+
+@dataclass(slots=True)
+class SandboxMetricsResult:
+    sandbox_id: str
+    range: str
+    points: list[SandboxMetricPoint] = field(default_factory=list)
+    top_processes: list[ProcessMetric] = field(default_factory=list)
+    latest: dict[str, Any] | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SandboxMetricsResult:
+        raw_latest = data.get("latest")
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            range=str(data.get("range", "1h")),
+            points=[SandboxMetricPoint.from_dict(p) for p in (data.get("points") or [])],
+            top_processes=[ProcessMetric.from_dict(p) for p in (data.get("top_processes") or [])],
+            latest=dict(raw_latest) if isinstance(raw_latest, Mapping) else None,
         )
 
 
@@ -448,6 +728,8 @@ class PendingApproval:
     path: str
     created_unix: int
     sandbox_name: str | None = None
+    hibernate_after_secs: int = 0
+    hibernated: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PendingApproval:
@@ -460,6 +742,8 @@ class PendingApproval:
             domain=str(data["domain"]),
             path=str(data["path"]),
             created_unix=int(data.get("created_unix", 0)),
+            hibernate_after_secs=int(data.get("hibernate_after_secs", 0)),
+            hibernated=bool(data.get("hibernated", False)),
         )
 
 
@@ -468,6 +752,8 @@ class ResolveApprovalResult:
     resolved: bool
     approval_id: str
     approved: bool
+    woke_sandbox: bool = False
+    wake_ms: int | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ResolveApprovalResult:
@@ -475,6 +761,8 @@ class ResolveApprovalResult:
             resolved=bool(data.get("resolved", False)),
             approval_id=str(data.get("approval_id", "")),
             approved=bool(data.get("approved", False)),
+            woke_sandbox=bool(data.get("woke_sandbox", False)),
+            wake_ms=int(data["wake_ms"]) if data.get("wake_ms") is not None else None,
         )
 
 
@@ -860,4 +1148,704 @@ class ConsoleOverview:
             recent_audit_logs=[
                 AuditLogRecord.from_dict(item) for item in (data.get("recent_audit_logs") or [])
             ],
+        )
+
+
+@dataclass(slots=True)
+class ObservedDomainEntry:
+    domain: str
+    hits: int
+    first_seen_unix: int
+    last_seen_unix: int
+    via_dns: bool
+    via_tls: bool
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ObservedDomainEntry:
+        return cls(
+            domain=str(data.get("domain", "")),
+            hits=int(data.get("hits", 0)),
+            first_seen_unix=int(data.get("first_seen_unix", 0)),
+            last_seen_unix=int(data.get("last_seen_unix", 0)),
+            via_dns=bool(data.get("via_dns", False)),
+            via_tls=bool(data.get("via_tls", False)),
+        )
+
+
+@dataclass(slots=True)
+class BlockedDomainEntry:
+    domain: str
+    hits: int
+    last_blocked_unix: int
+    reason: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BlockedDomainEntry:
+        return cls(
+            domain=str(data.get("domain", "")),
+            hits=int(data.get("hits", 0)),
+            last_blocked_unix=int(data.get("last_blocked_unix", 0)),
+            reason=str(data.get("reason", "")),
+        )
+
+
+@dataclass(slots=True)
+class NetworkPolicyObservationResult:
+    sandbox_id: str
+    outbound: str
+    auto_locked: bool
+    allow_domains: list[str] = field(default_factory=list)
+    observed_domains: list[ObservedDomainEntry] = field(default_factory=list)
+    blocked_domains: list[BlockedDomainEntry] = field(default_factory=list)
+    suggested_wildcards: list[str] = field(default_factory=list)
+    learn_window_secs: int | None = None
+    learn_started_unix: int | None = None
+    learn_until_unix: int | None = None
+    auto_locked_unix: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicyObservationResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            outbound=str(data.get("outbound", "")),
+            auto_locked=bool(data.get("auto_locked", False)),
+            allow_domains=list(data.get("allow_domains") or []),
+            observed_domains=[
+                ObservedDomainEntry.from_dict(x) for x in (data.get("observed_domains") or [])
+            ],
+            blocked_domains=[
+                BlockedDomainEntry.from_dict(x) for x in (data.get("blocked_domains") or [])
+            ],
+            suggested_wildcards=list(data.get("suggested_wildcards") or []),
+            learn_window_secs=(
+                int(data["learn_window_secs"]) if data.get("learn_window_secs") is not None else None
+            ),
+            learn_started_unix=(
+                int(data["learn_started_unix"])
+                if data.get("learn_started_unix") is not None
+                else None
+            ),
+            learn_until_unix=(
+                int(data["learn_until_unix"]) if data.get("learn_until_unix") is not None else None
+            ),
+            auto_locked_unix=(
+                int(data["auto_locked_unix"]) if data.get("auto_locked_unix") is not None else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class BrowserStartResult:
+    sandbox_id: str
+    websocket_port: int
+    cdp_port: int
+    display: str
+    profile_dir: str | None = None
+    browser_url: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BrowserStartResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            websocket_port=int(data.get("websocket_port", 0)),
+            cdp_port=int(data.get("cdp_port", 0)),
+            display=str(data.get("display", "")),
+            profile_dir=data.get("profile_dir"),
+            browser_url=data.get("browser_url"),
+        )
+
+
+@dataclass(slots=True)
+class DesktopRecordResult:
+    sandbox_id: str
+    target: str
+    output_path: str
+    recording: bool = False
+    stopped: bool = False
+    display: str = ""
+    fps: int = 30
+    width: int = 0
+    height: int = 0
+    started_unix: int = 0
+    duration_ms: int = 0
+    size_bytes: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DesktopRecordResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            target=str(data.get("target", "desktop")),
+            output_path=str(data.get("output_path", "")),
+            recording=bool(data.get("recording", False)),
+            stopped=bool(data.get("stopped", False)),
+            display=str(data.get("display", "")),
+            fps=int(data.get("fps", 30)),
+            width=int(data.get("width", 0)),
+            height=int(data.get("height", 0)),
+            started_unix=int(data.get("started_unix", 0)),
+            duration_ms=int(data.get("duration_ms", 0)),
+            size_bytes=int(data.get("size_bytes", 0)),
+        )
+
+
+@dataclass(slots=True)
+class WebhookView:
+    id: str
+    url: str
+    events: list[str]
+    enabled: bool
+    secret: str | None = None
+    secret_prefix: str | None = None
+    created_at: str = ""
+    last_delivery_at: str | None = None
+    last_status_code: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> WebhookView:
+        raw_status = data.get("last_status_code")
+        return cls(
+            id=str(data.get("id", "")),
+            url=str(data.get("url", "")),
+            events=list(data.get("events") or []),
+            enabled=bool(data.get("enabled", True)),
+            secret=data.get("secret"),
+            secret_prefix=data.get("secret_prefix"),
+            created_at=str(data.get("created_at") or ""),
+            last_delivery_at=data.get("last_delivery_at"),
+            last_status_code=int(raw_status) if raw_status is not None else None,
+        )
+
+
+@dataclass(slots=True)
+class ApiKeyView:
+    id: str
+    name: str
+    key_prefix: str
+    org_id: str | None = None
+    key: str | None = None
+    plan: str | None = None
+    scopes: list[str] = field(default_factory=list)
+    active: bool = True
+    created_at: str = ""
+    expires_at: str | None = None
+    revoked_at: str | None = None
+    last_used_at: str | None = None
+    auto_scope_mode: str | None = None
+    auto_scope_window_days: int | None = None
+    auto_scope_started_at: str | None = None
+    auto_scope_lock_at: str | None = None
+    auto_scope_locked_at: str | None = None
+    observed_scopes: list[str] = field(default_factory=list)
+    auto_scope_initial_scopes: list[str] = field(default_factory=list)
+    last_denied_scope: str | None = None
+    last_denied_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ApiKeyView:
+        raw_days = data.get("auto_scope_window_days")
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=data.get("org_id"),
+            name=str(data.get("name", "")),
+            key_prefix=str(data.get("key_prefix", "")),
+            key=data.get("key"),
+            plan=data.get("plan"),
+            scopes=list(data.get("scopes") or []),
+            active=bool(data.get("active", True)),
+            created_at=str(data.get("created_at") or ""),
+            expires_at=data.get("expires_at"),
+            revoked_at=data.get("revoked_at"),
+            last_used_at=data.get("last_used_at"),
+            auto_scope_mode=data.get("auto_scope_mode"),
+            auto_scope_window_days=int(raw_days) if raw_days is not None else None,
+            auto_scope_started_at=data.get("auto_scope_started_at"),
+            auto_scope_lock_at=data.get("auto_scope_lock_at"),
+            auto_scope_locked_at=data.get("auto_scope_locked_at"),
+            observed_scopes=list(data.get("observed_scopes") or []),
+            auto_scope_initial_scopes=list(data.get("auto_scope_initial_scopes") or []),
+            last_denied_scope=data.get("last_denied_scope"),
+            last_denied_at=data.get("last_denied_at"),
+        )
+
+
+@dataclass(slots=True)
+class OrgSummaryView:
+    id: str
+    slug: str
+    name: str
+    role: str
+    is_primary: bool
+    is_active: bool
+    plan_tier: str
+    auto_attach_default_vlan: bool = True
+    running_sandboxes: int = 0
+    total_sandboxes: int = 0
+    current_burn_rate_usd_per_hr: float = 0.0
+    billing_org_id: str | None = None
+    created_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> OrgSummaryView:
+        return cls(
+            id=str(data.get("id", "")),
+            slug=str(data.get("slug", "")),
+            name=str(data.get("name", "")),
+            role=str(data.get("role", "")),
+            is_primary=bool(data.get("is_primary", False)),
+            is_active=bool(data.get("is_active", False)),
+            plan_tier=str(data.get("plan_tier", "")),
+            billing_org_id=data.get("billing_org_id"),
+            auto_attach_default_vlan=bool(data.get("auto_attach_default_vlan", True)),
+            running_sandboxes=int(data.get("running_sandboxes", 0)),
+            total_sandboxes=int(data.get("total_sandboxes", 0)),
+            current_burn_rate_usd_per_hr=float(data.get("current_burn_rate_usd_per_hr", 0.0)),
+            created_at=str(data.get("created_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class VlanMemberView:
+    sandbox_id: str
+    state: str
+    vlan_ip: str
+    internal_dns: str
+    name: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanMemberView:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            name=data.get("name"),
+            state=str(data.get("state", "")),
+            vlan_ip=str(data.get("vlan_ip", "")),
+            internal_dns=str(data.get("internal_dns", "")),
+        )
+
+
+@dataclass(slots=True)
+class VlanView:
+    id: str
+    org_id: str
+    slug: str
+    name: str
+    cidr: str
+    is_default: bool
+    member_count: int = 0
+    running_count: int = 0
+    members: list[VlanMemberView] = field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanView:
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            slug=str(data.get("slug", "")),
+            name=str(data.get("name", "")),
+            cidr=str(data.get("cidr", "")),
+            is_default=bool(data.get("is_default", False)),
+            member_count=int(data.get("member_count", 0)),
+            running_count=int(data.get("running_count", 0)),
+            members=[VlanMemberView.from_dict(m) for m in (data.get("members") or [])],
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class DsseSignature:
+    keyid: str
+    sig: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"keyid": self.keyid, "sig": self.sig}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DsseSignature:
+        return cls(keyid=str(data.get("keyid", "")), sig=str(data.get("sig", "")))
+
+
+@dataclass(slots=True)
+class DsseEnvelope:
+    payloadType: str
+    payload: str
+    signatures: list[DsseSignature] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "payloadType": self.payloadType,
+            "payload": self.payload,
+            "signatures": [
+                s.to_dict() if isinstance(s, DsseSignature) else dict(s) for s in self.signatures
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DsseEnvelope:
+        return cls(
+            payloadType=str(data.get("payloadType", "")),
+            payload=str(data.get("payload", "")),
+            signatures=[DsseSignature.from_dict(s) for s in (data.get("signatures") or [])],
+        )
+
+
+@dataclass(slots=True)
+class ReceiptJwk:
+    kty: str
+    crv: str
+    kid: str
+    x: str
+    use: str | None = None
+    alg: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReceiptJwk:
+        return cls(
+            kty=str(data.get("kty", "")),
+            crv=str(data.get("crv", "")),
+            kid=str(data.get("kid", "")),
+            x=str(data.get("x", "")),
+            use=data.get("use"),
+            alg=data.get("alg"),
+        )
+
+
+@dataclass(slots=True)
+class ReceiptJwks:
+    keys: list[ReceiptJwk] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReceiptJwks:
+        return cls(keys=[ReceiptJwk.from_dict(k) for k in (data.get("keys") or [])])
+
+
+@dataclass(slots=True)
+class SignedExecutionReceipt:
+    id: str
+    org_id: str
+    sandbox_id: str
+    trigger: str
+    key_id: str
+    payload_sha256: str
+    issued_at: str
+    envelope: DsseEnvelope
+    receipt: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SignedExecutionReceipt:
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            sandbox_id=str(data.get("sandbox_id", "")),
+            trigger=str(data.get("trigger", "")),
+            key_id=str(data.get("key_id", "")),
+            payload_sha256=str(data.get("payload_sha256", "")),
+            issued_at=str(data.get("issued_at", "")),
+            envelope=DsseEnvelope.from_dict(data.get("envelope") or {}),
+            receipt=dict(data.get("receipt") or {}),
+        )
+
+
+@dataclass(slots=True)
+class VerifyReceiptResult:
+    valid: bool
+    key_id: str
+    payload_sha256: str
+    receipt: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VerifyReceiptResult:
+        return cls(
+            valid=bool(data.get("valid", False)),
+            key_id=str(data.get("key_id", "")),
+            payload_sha256=str(data.get("payload_sha256", "")),
+            receipt=dict(data.get("receipt") or {}),
+        )
+
+
+@dataclass(slots=True)
+class RaceRecord:
+    id: str
+    org_id: str
+    source_sandbox_id: str
+    status: str
+    budget_group_id: str
+    branch_ids: list[str] = field(default_factory=list)
+    name: str | None = None
+    max_compute_cost_usd: float | None = None
+    winner_sandbox_id: str | None = None
+    winner_receipt_id: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RaceRecord:
+        raw_cap = data.get("max_compute_cost_usd")
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            source_sandbox_id=str(data.get("source_sandbox_id", "")),
+            name=data.get("name"),
+            status=str(data.get("status", "")),
+            budget_group_id=str(data.get("budget_group_id", "")),
+            max_compute_cost_usd=float(raw_cap) if raw_cap is not None else None,
+            branch_ids=list(data.get("branch_ids") or []),
+            winner_sandbox_id=data.get("winner_sandbox_id"),
+            winner_receipt_id=data.get("winner_receipt_id"),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class RaceView:
+    race: RaceRecord
+    branches: list[Sandbox] = field(default_factory=list)
+    total_compute_cost_usd: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RaceView:
+        return cls(
+            race=RaceRecord.from_dict(data.get("race") or {}),
+            branches=[Sandbox.from_dict(b) for b in (data.get("branches") or [])],
+            total_compute_cost_usd=float(data.get("total_compute_cost_usd", 0.0)),
+        )
+
+
+@dataclass(slots=True)
+class RaceBranchDiff:
+    sandbox_id: str
+    state: str
+    status_short: str
+    diff_text: str
+    truncated: bool = False
+    name: str | None = None
+    diff_source: str | None = None
+    diff_sha256: str | None = None
+    guest_reported_diff_sha256: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RaceBranchDiff:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id", "")),
+            name=data.get("name"),
+            state=str(data.get("state", "")),
+            diff_source=data.get("diff_source"),
+            diff_sha256=data.get("diff_sha256"),
+            guest_reported_diff_sha256=data.get("guest_reported_diff_sha256"),
+            status_short=str(data.get("status_short", "")),
+            diff_text=str(data.get("diff_text", "")),
+            truncated=bool(data.get("truncated", False)),
+        )
+
+
+@dataclass(slots=True)
+class RaceDiffsResult:
+    race_id: str
+    path: str
+    diffs: list[RaceBranchDiff] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RaceDiffsResult:
+        return cls(
+            race_id=str(data.get("race_id", "")),
+            path=str(data.get("path", "/workspace")),
+            diffs=[RaceBranchDiff.from_dict(d) for d in (data.get("diffs") or [])],
+        )
+
+
+@dataclass(slots=True)
+class PromoteRaceResult:
+    race: RaceRecord
+    winner: Sandbox
+    receipt: SignedExecutionReceipt | None = None
+    reaped_sandbox_ids: list[str] = field(default_factory=list)
+    failed_reap_sandbox_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> PromoteRaceResult:
+        raw_rcpt = data.get("receipt")
+        return cls(
+            race=RaceRecord.from_dict(data.get("race") or {}),
+            winner=Sandbox.from_dict(data.get("winner") or {}),
+            receipt=(
+                SignedExecutionReceipt.from_dict(raw_rcpt)
+                if isinstance(raw_rcpt, Mapping)
+                else None
+            ),
+            reaped_sandbox_ids=list(data.get("reaped_sandbox_ids") or []),
+            failed_reap_sandbox_ids=list(data.get("failed_reap_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class CancelRaceResult:
+    race: RaceRecord
+    reaped_sandbox_ids: list[str] = field(default_factory=list)
+    failed_reap_sandbox_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CancelRaceResult:
+        return cls(
+            race=RaceRecord.from_dict(data.get("race") or {}),
+            reaped_sandbox_ids=list(data.get("reaped_sandbox_ids") or []),
+            failed_reap_sandbox_ids=list(data.get("failed_reap_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class StackMemberRecord:
+    service_name: str
+    sandbox_id: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StackMemberRecord:
+        return cls(
+            service_name=str(data.get("service_name", "")),
+            sandbox_id=str(data.get("sandbox_id", "")),
+        )
+
+
+@dataclass(slots=True)
+class StackRecord:
+    id: str
+    org_id: str
+    name: str
+    vlan_id: str
+    node_id: str
+    parent_stack_id: str | None = None
+    members: list[StackMemberRecord] = field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StackRecord:
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            name=str(data.get("name", "")),
+            vlan_id=str(data.get("vlan_id", "")),
+            node_id=str(data.get("node_id", "")),
+            parent_stack_id=data.get("parent_stack_id"),
+            members=[StackMemberRecord.from_dict(m) for m in (data.get("members") or [])],
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class StackMemberView:
+    service_name: str
+    internal_hostname: str
+    sandbox_id: str
+    sandbox: Sandbox | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StackMemberView:
+        raw_sbx = data.get("sandbox")
+        return cls(
+            service_name=str(data.get("service_name", "")),
+            internal_hostname=str(data.get("internal_hostname", "")),
+            sandbox_id=str(data.get("sandbox_id", "")),
+            sandbox=Sandbox.from_dict(raw_sbx) if isinstance(raw_sbx, Mapping) else None,
+        )
+
+
+@dataclass(slots=True)
+class StackView:
+    stack: StackRecord
+    members: list[StackMemberView] = field(default_factory=list)
+    vlan: VlanView | None = None
+    hibernated_sandbox_ids: list[str] = field(default_factory=list)
+    woke_sandbox_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StackView:
+        raw_vlan = data.get("vlan")
+        return cls(
+            stack=StackRecord.from_dict(data.get("stack") or {}),
+            vlan=VlanView.from_dict(raw_vlan) if isinstance(raw_vlan, Mapping) else None,
+            members=[StackMemberView.from_dict(m) for m in (data.get("members") or [])],
+            hibernated_sandbox_ids=list(data.get("hibernated_sandbox_ids") or []),
+            woke_sandbox_ids=list(data.get("woke_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class StackServiceSpec:
+    name: str
+    size: str | None = None
+    region: str | None = None
+    nested_kvm: bool | None = None
+    from_snapshot: str | None = None
+    env: dict[str, str] | None = None
+    network_policy: NetworkPolicy | Mapping[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name}
+        if self.size is not None:
+            out["size"] = self.size
+        if self.region is not None:
+            out["region"] = self.region
+        if self.nested_kvm is not None:
+            out["nested_kvm"] = bool(self.nested_kvm)
+        if self.from_snapshot is not None:
+            out["from_snapshot"] = self.from_snapshot
+        if self.env is not None:
+            out["env"] = dict(self.env)
+        if self.network_policy is not None:
+            out["network_policy"] = (
+                self.network_policy.to_dict()
+                if isinstance(self.network_policy, NetworkPolicy)
+                else dict(self.network_policy)
+            )
+        return out
+
+
+@dataclass(slots=True)
+class VolumeRevisionView:
+    revision: str
+    source_sandbox_id: str | None = None
+    created_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VolumeRevisionView:
+        return cls(
+            revision=str(data.get("revision", "")),
+            source_sandbox_id=data.get("source_sandbox_id"),
+            created_at=str(data.get("created_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class VolumeView:
+    id: str
+    org_id: str
+    name: str
+    slug: str
+    node_id: str
+    region: str
+    size_gib: int
+    latest_revision: str
+    revisions: list[VolumeRevisionView] = field(default_factory=list)
+    attached_sandbox_ids: list[str] = field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VolumeView:
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            name=str(data.get("name", "")),
+            slug=str(data.get("slug", "")),
+            node_id=str(data.get("node_id", "")),
+            region=str(data.get("region", "")),
+            size_gib=int(data.get("size_gib", 0)),
+            latest_revision=str(data.get("latest_revision", "")),
+            revisions=[VolumeRevisionView.from_dict(r) for r in (data.get("revisions") or [])],
+            attached_sandbox_ids=list(data.get("attached_sandbox_ids") or []),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
         )

@@ -56,7 +56,7 @@ client.hibernate_sandbox(sbx.id)
 print("Wake-on-HTTP preview:", client.preview_url(sbx.id, 3000))
 ```
 
-For the full `/api/v1` method and endpoint reference (lifecycle, file I/O, Safe YOLO egress policies, approvals, secrets vault, virtual desktop, snapshots, schedules, and audit logs), see [`https://ring0.run/docs`](https://ring0.run/docs) and [`https://ring0.run/llms.txt`](https://ring0.run/llms.txt).
+For the full `/api/v1` method and endpoint reference (lifecycle, file I/O, Safe YOLO egress policies with Git/Postgres rules and hibernate-on-approval-hold, signed execution receipts, speculative branching races, forkable multi-VM stacks, CoW base volumes, private VLANs, secrets vault, browser and virtual desktop, snapshots, schedules, API key auto-scoping, organizations, CI runners, and audit logs), see [`https://ring0.run/docs`](https://ring0.run/docs) and [`https://ring0.run/llms.txt`](https://ring0.run/llms.txt).
 
 ## Sizing Tiers
 

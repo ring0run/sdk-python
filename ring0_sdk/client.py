@@ -12,35 +12,57 @@ import urllib.request
 from typing import Any, Literal, Mapping, overload
 
 from .models import (
+    ApiKeyView,
     AuditLogRecord,
     BalanceSummary,
+    BrowserStartResult,
+    BudgetRule,
+    CancelRaceResult,
     ConsoleOverview,
     DesktopInputResult,
+    DesktopRecordResult,
     DesktopStartResult,
     DesktopStopResult,
+    DsseEnvelope,
     EnvironmentView,
     ExecResult,
     HealthStatus,
     HibernateResult,
     NetworkPolicy,
+    NetworkPolicyObservationResult,
     NetworkPolicyResult,
     NodeInfo,
+    OrgSummaryView,
     PendingApproval,
     PreviewTokenResult,
+    PromoteRaceResult,
+    RaceDiffsResult,
+    RaceView,
     ReadFileResult,
+    ReceiptJwks,
     ResolveApprovalResult,
     RunOutputResult,
     RunStatus,
     Sandbox,
+    SandboxMetricsResult,
     Schedule,
     ScreenshotResult,
     SecretView,
+    SignedExecutionReceipt,
     Snapshot,
     SshKeyView,
+    StackServiceSpec,
+    StackView,
     StopResult,
+    VerifyReceiptResult,
+    VlanView,
+    VolumeMountSpec,
+    VolumeView,
     WakeResult,
     WebhookTestResult,
+    WebhookView,
     WriteFileResult,
+    WsTicketResult,
 )
 
 DEFAULT_API_URL = "https://api.ring0.run"
@@ -235,6 +257,11 @@ class Ring0Client:
         data = self._request("GET", "/health", auth=False)
         return HealthStatus.from_dict(data)
 
+    def create_ws_ticket(self) -> WsTicketResult:
+        """POST /api/v1/ws/ticket."""
+        data = self._request("POST", "/ws/ticket")
+        return WsTicketResult.from_dict(data)
+
     def get_console_overview(self) -> ConsoleOverview:
         """GET /api/v1/console/overview."""
         data = self._request("GET", "/console/overview")
@@ -268,9 +295,12 @@ class Ring0Client:
         hard_ttl_secs: int | None = None,
         ttl_action: str | None = None,
         env_vars: Mapping[str, str] | None = None,
+        secret_files: list[Mapping[str, Any]] | None = None,
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        vlan: str | None = None,
+        volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes."""
@@ -297,6 +327,8 @@ class Ring0Client:
             payload["ttl_action"] = ttl_action
         if env_vars is not None:
             payload["env_vars"] = dict(env_vars)
+        if secret_files is not None:
+            payload["secret_files"] = [dict(f) for f in secret_files]
         if setup_script is not None:
             payload["setup_script"] = setup_script
         if ssh_authorized_keys is not None:
@@ -304,6 +336,12 @@ class Ring0Client:
         pol = _policy_to_dict(network_policy)
         if pol is not None:
             payload["network_policy"] = pol
+        if vlan is not None:
+            payload["vlan"] = vlan
+        if volumes is not None:
+            payload["volumes"] = [
+                v.to_dict() if isinstance(v, VolumeMountSpec) else dict(v) for v in volumes
+            ]
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request("POST", "/sandboxes", body=payload, headers=headers)
         return Sandbox.from_dict(data)
@@ -402,6 +440,41 @@ class Ring0Client:
             body={"port": port, "ttl_secs": ttl_secs},
         )
         return PreviewTokenResult.from_dict(data)
+
+    def recover_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        snapshot_id: str,
+        name: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Sandbox:
+        """POST /api/v1/sandboxes/{id}/recover."""
+        payload: dict[str, Any] = {"snapshot_id": snapshot_id}
+        if name is not None:
+            payload["name"] = name
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/recover",
+            body=payload,
+            headers=headers,
+        )
+        return Sandbox.from_dict(data)
+
+    def get_sandbox_metrics(
+        self,
+        sandbox_id: str,
+        *,
+        range: str = "1h",
+    ) -> SandboxMetricsResult:
+        """GET /api/v1/sandboxes/{id}/metrics."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/metrics",
+            query={"range": range},
+        )
+        return SandboxMetricsResult.from_dict(data)
 
     def stop_sandbox(self, sandbox_id: str, *, take_final_snapshot: bool | None = None) -> StopResult:
         """POST /api/v1/sandboxes/{id}/stop."""
@@ -586,6 +659,72 @@ class Ring0Client:
         )
         return NetworkPolicyResult.from_dict(data)
 
+    def get_network_policy_observations(self, sandbox_id: str) -> NetworkPolicyObservationResult:
+        """GET /api/v1/sandboxes/{id}/network-policy/observations."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/network-policy/observations",
+        )
+        return NetworkPolicyObservationResult.from_dict(data)
+
+    def lock_network_policy(
+        self,
+        sandbox_id: str,
+        *,
+        allow_domains: list[str] | None = None,
+        include_domains: list[str] | None = None,
+        allow_empty: bool | None = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/sandboxes/{id}/network-policy/lock."""
+        payload: dict[str, Any] = {}
+        if allow_domains is not None:
+            payload["allow_domains"] = list(allow_domains)
+        if include_domains is not None:
+            payload["include_domains"] = list(include_domains)
+        if allow_empty is not None:
+            payload["allow_empty"] = bool(allow_empty)
+        return dict(
+            self._request(
+                "POST",
+                f"/sandboxes/{_quote(sandbox_id)}/network-policy/lock",
+                body=payload,
+            )
+            or {}
+        )
+
+    def allow_network_policy_domain(self, sandbox_id: str, domain: str) -> dict[str, Any]:
+        """POST /api/v1/sandboxes/{id}/network-policy/allow-domain."""
+        return dict(
+            self._request(
+                "POST",
+                f"/sandboxes/{_quote(sandbox_id)}/network-policy/allow-domain",
+                body={"domain": domain},
+            )
+            or {}
+        )
+
+    def relearn_network_policy(
+        self,
+        sandbox_id: str,
+        *,
+        window_secs: int | None = None,
+        keep_allow_domains: bool | None = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/sandboxes/{id}/network-policy/relearn."""
+        payload: dict[str, Any] = {}
+        if window_secs is not None:
+            payload["window_secs"] = int(window_secs)
+        if keep_allow_domains is not None:
+            payload["keep_allow_domains"] = bool(keep_allow_domains)
+        return dict(
+            self._request(
+                "POST",
+                f"/sandboxes/{_quote(sandbox_id)}/network-policy/relearn",
+                body=payload,
+            )
+            or {}
+        )
+
     def list_all_approvals(self) -> list[PendingApproval]:
         """GET /api/v1/approvals (org-wide pending approvals)."""
         data = self._request("GET", "/approvals")
@@ -692,6 +831,91 @@ class Ring0Client:
             body=payload,
         )
         return DesktopInputResult.from_dict(data)
+
+    def start_browser(
+        self,
+        sandbox_id: str,
+        *,
+        width: int | None = None,
+        height: int | None = None,
+        fps: int | None = None,
+        profile_dir: str | None = None,
+        url: str | None = None,
+    ) -> BrowserStartResult:
+        """POST /api/v1/sandboxes/{id}/browser."""
+        payload: dict[str, Any] = {}
+        if width is not None:
+            payload["width"] = int(width)
+        if height is not None:
+            payload["height"] = int(height)
+        if fps is not None:
+            payload["fps"] = int(fps)
+        if profile_dir is not None:
+            payload["profile_dir"] = profile_dir
+        if url is not None:
+            payload["url"] = url
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/browser",
+            body=payload if payload else None,
+        )
+        return BrowserStartResult.from_dict(data)
+
+    def stop_browser(self, sandbox_id: str) -> DesktopStopResult:
+        """DELETE /api/v1/sandboxes/{id}/browser."""
+        data = self._request("DELETE", f"/sandboxes/{_quote(sandbox_id)}/browser")
+        return DesktopStopResult.from_dict(data)
+
+    def start_desktop_recording(
+        self,
+        sandbox_id: str,
+        *,
+        target: str | None = None,
+        fps: int | None = None,
+        output_path: str | None = None,
+    ) -> DesktopRecordResult:
+        """POST /api/v1/sandboxes/{id}/desktop/record."""
+        payload: dict[str, Any] = {}
+        if target is not None:
+            payload["target"] = target
+        if fps is not None:
+            payload["fps"] = int(fps)
+        if output_path is not None:
+            payload["output_path"] = output_path
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/desktop/record",
+            body=payload if payload else None,
+        )
+        return DesktopRecordResult.from_dict(data)
+
+    def stop_desktop_recording(
+        self,
+        sandbox_id: str,
+        *,
+        target: str | None = None,
+    ) -> DesktopRecordResult:
+        """DELETE /api/v1/sandboxes/{id}/desktop/record."""
+        data = self._request(
+            "DELETE",
+            f"/sandboxes/{_quote(sandbox_id)}/desktop/record",
+            query={"target": target} if target is not None else None,
+        )
+        return DesktopRecordResult.from_dict(data)
+
+    def get_desktop_recording_status(
+        self,
+        sandbox_id: str,
+        *,
+        target: str | None = None,
+    ) -> DesktopRecordResult:
+        """GET /api/v1/sandboxes/{id}/desktop/record."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/desktop/record",
+            query={"target": target} if target is not None else None,
+        )
+        return DesktopRecordResult.from_dict(data)
 
     # ------------------------------------------------------------------
     # Snapshots & Wake-on-Cron Schedules
@@ -820,6 +1044,17 @@ class Ring0Client:
     # Reusable Environments, SSH Keys, Webhooks & Audit Logs
     # ------------------------------------------------------------------
 
+    def list_environments(self) -> list[EnvironmentView]:
+        """GET /api/v1/environments."""
+        data = self._request("GET", "/environments")
+        items = data.get("environments", []) if isinstance(data, Mapping) else data
+        return [EnvironmentView.from_dict(item) for item in items]
+
+    def get_environment(self, name: str) -> EnvironmentView:
+        """GET /api/v1/environments/{name}."""
+        data = self._request("GET", f"/environments/{_quote(name)}")
+        return EnvironmentView.from_dict(data)
+
     def upsert_environment(
         self,
         name: str,
@@ -849,6 +1084,10 @@ class Ring0Client:
         data = self._request("PUT", f"/environments/{_quote(name)}", body=payload)
         return EnvironmentView.from_dict(data)
 
+    def delete_environment(self, name: str) -> None:
+        """DELETE /api/v1/environments/{name} (204 No Content)."""
+        self._request("DELETE", f"/environments/{_quote(name)}", expect_empty=True)
+
     def list_ssh_keys(self) -> list[SshKeyView]:
         """GET /api/v1/ssh-keys."""
         data = self._request("GET", "/ssh-keys")
@@ -864,15 +1103,45 @@ class Ring0Client:
         """DELETE /api/v1/ssh-keys/{id} (204 No Content)."""
         self._request("DELETE", f"/ssh-keys/{_quote(key_id)}", expect_empty=True)
 
+    def list_webhooks(self) -> list[WebhookView]:
+        """GET /api/v1/webhooks."""
+        data = self._request("GET", "/webhooks")
+        items = data.get("webhooks", []) if isinstance(data, Mapping) else data
+        return [WebhookView.from_dict(item) for item in items]
+
+    def create_webhook(
+        self,
+        *,
+        url: str,
+        events: list[str],
+        enabled: bool | None = None,
+    ) -> WebhookView:
+        """POST /api/v1/webhooks."""
+        payload: dict[str, Any] = {"url": url, "events": list(events)}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        data = self._request("POST", "/webhooks", body=payload)
+        return WebhookView.from_dict(data)
+
+    def rotate_webhook(self, webhook_id: str) -> WebhookView:
+        """POST /api/v1/webhooks/{id}/rotate."""
+        data = self._request("POST", f"/webhooks/{_quote(webhook_id)}/rotate")
+        return WebhookView.from_dict(data)
+
     def test_webhook(self, webhook_id: str) -> WebhookTestResult:
         """POST /api/v1/webhooks/{id}/test."""
         data = self._request("POST", f"/webhooks/{_quote(webhook_id)}/test")
         return WebhookTestResult.from_dict(data)
 
+    def delete_webhook(self, webhook_id: str) -> None:
+        """DELETE /api/v1/webhooks/{id} (204 No Content)."""
+        self._request("DELETE", f"/webhooks/{_quote(webhook_id)}", expect_empty=True)
+
     def list_audit_logs(
         self,
         *,
         limit: int | None = None,
+        offset: int | None = None,
         sandbox_id: str | None = None,
         action: str | None = None,
     ) -> list[AuditLogRecord]:
@@ -880,7 +1149,522 @@ class Ring0Client:
         data = self._request(
             "GET",
             "/audit-logs",
-            query={"limit": limit, "sandbox_id": sandbox_id, "action": action},
+            query={"limit": limit, "offset": offset, "sandbox_id": sandbox_id, "action": action},
         )
         items = data.get("audit_logs", []) if isinstance(data, Mapping) else data
         return [AuditLogRecord.from_dict(item) for item in items]
+
+    # ------------------------------------------------------------------
+    # API Keys (including Auto-Scoping) & Organizations
+    # ------------------------------------------------------------------
+
+    def list_api_keys(self) -> list[ApiKeyView]:
+        """GET /api/v1/api-keys."""
+        data = self._request("GET", "/api-keys")
+        items = data.get("api_keys", []) if isinstance(data, Mapping) else data
+        return [ApiKeyView.from_dict(item) for item in items]
+
+    def create_api_key(
+        self,
+        *,
+        name: str,
+        scopes: list[str] | None = None,
+        org_id: str | None = None,
+        plan: str | None = None,
+        expires_in_days: int | None = None,
+        auto_scope_days: int | None = None,
+        include_admin_scopes: bool | None = None,
+    ) -> ApiKeyView:
+        """POST /api/v1/api-keys."""
+        payload: dict[str, Any] = {"name": name}
+        if scopes is not None:
+            payload["scopes"] = list(scopes)
+        if org_id is not None:
+            payload["org_id"] = org_id
+        if plan is not None:
+            payload["plan"] = plan
+        if expires_in_days is not None:
+            payload["expires_in_days"] = int(expires_in_days)
+        if auto_scope_days is not None:
+            payload["auto_scope_days"] = int(auto_scope_days)
+        if include_admin_scopes is not None:
+            payload["include_admin_scopes"] = bool(include_admin_scopes)
+        data = self._request("POST", "/api-keys", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def lock_api_key(self, key_id: str, *, scopes: list[str] | None = None) -> ApiKeyView:
+        """POST /api/v1/api-keys/{id}/lock."""
+        payload: dict[str, Any] = {}
+        if scopes:
+            payload["scopes"] = list(scopes)
+        data = self._request("POST", f"/api-keys/{_quote(key_id)}/lock", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def relearn_api_key(self, key_id: str, *, window_days: int | None = None) -> ApiKeyView:
+        """POST /api/v1/api-keys/{id}/relearn."""
+        payload: dict[str, Any] = {}
+        if window_days is not None:
+            payload["window_days"] = int(window_days)
+        data = self._request("POST", f"/api-keys/{_quote(key_id)}/relearn", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def update_api_key_scopes(
+        self,
+        key_id: str,
+        *,
+        scopes: list[str] | None = None,
+        add_scopes: list[str] | None = None,
+        remove_scopes: list[str] | None = None,
+    ) -> ApiKeyView:
+        """PATCH /api/v1/api-keys/{id}/scopes."""
+        payload: dict[str, Any] = {}
+        if scopes is not None:
+            payload["scopes"] = list(scopes)
+        if add_scopes is not None:
+            payload["add_scopes"] = list(add_scopes)
+        if remove_scopes is not None:
+            payload["remove_scopes"] = list(remove_scopes)
+        data = self._request("PATCH", f"/api-keys/{_quote(key_id)}/scopes", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def revoke_api_key(self, key_id: str) -> None:
+        """DELETE /api/v1/api-keys/{id} (204 No Content)."""
+        self._request("DELETE", f"/api-keys/{_quote(key_id)}", expect_empty=True)
+
+    def list_orgs(self) -> tuple[str, list[OrgSummaryView]]:
+        """GET /api/v1/orgs. Returns `(active_org_id, orgs)`."""
+        data = self._request("GET", "/orgs")
+        active = str(data.get("active_org_id", ""))
+        orgs = [OrgSummaryView.from_dict(item) for item in (data.get("orgs") or [])]
+        return active, orgs
+
+    def create_org(self, *, name: str) -> OrgSummaryView:
+        """POST /api/v1/orgs."""
+        data = self._request("POST", "/orgs", body={"name": name.strip()})
+        raw = data.get("org") if isinstance(data, Mapping) and "org" in data else data
+        return OrgSummaryView.from_dict(raw)
+
+    def update_org(
+        self,
+        org_id: str,
+        *,
+        name: str | None = None,
+        auto_attach_default_vlan: bool | None = None,
+    ) -> OrgSummaryView:
+        """PATCH /api/v1/orgs/{id}."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if auto_attach_default_vlan is not None:
+            payload["auto_attach_default_vlan"] = bool(auto_attach_default_vlan)
+        data = self._request("PATCH", f"/orgs/{_quote(org_id)}", body=payload)
+        raw = data.get("org") if isinstance(data, Mapping) and "org" in data else data
+        return OrgSummaryView.from_dict(raw)
+
+    def delete_org(self, org_id_or_slug: str) -> dict[str, Any]:
+        """DELETE /api/v1/orgs/{id}."""
+        return dict(self._request("DELETE", f"/orgs/{_quote(org_id_or_slug)}") or {})
+
+    def set_active_org(self, org_id_or_slug: str) -> dict[str, Any]:
+        """POST /api/v1/orgs/active."""
+        return dict(
+            self._request("POST", "/orgs/active", body={"org_id": org_id_or_slug.strip()}) or {}
+        )
+
+    # ------------------------------------------------------------------
+    # Private Networking VLANs
+    # ------------------------------------------------------------------
+
+    def list_vlans(self) -> list[VlanView]:
+        """GET /api/v1/vlans."""
+        data = self._request("GET", "/vlans")
+        items = data.get("vlans", []) if isinstance(data, Mapping) else data
+        return [VlanView.from_dict(item) for item in items]
+
+    def create_vlan(self, *, name: str, slug: str | None = None) -> VlanView:
+        """POST /api/v1/vlans."""
+        payload: dict[str, Any] = {"name": name.strip()}
+        if slug is not None and slug.strip():
+            payload["slug"] = slug.strip()
+        data = self._request("POST", "/vlans", body=payload)
+        raw = data.get("vlan") if isinstance(data, Mapping) and "vlan" in data else data
+        return VlanView.from_dict(raw)
+
+    def delete_vlan(self, id_or_slug: str) -> dict[str, Any]:
+        """DELETE /api/v1/vlans/{id}."""
+        return dict(self._request("DELETE", f"/vlans/{_quote(id_or_slug)}") or {})
+
+    def attach_sandbox_vlan(self, sandbox_id: str, vlan: str) -> Sandbox:
+        """POST /api/v1/sandboxes/{id}/vlan."""
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/vlan",
+            body={"vlan": vlan.strip()},
+        )
+        raw = data.get("sandbox") if isinstance(data, Mapping) and "sandbox" in data else data
+        return Sandbox.from_dict(raw)
+
+    def detach_sandbox_vlan(self, sandbox_id: str) -> Sandbox:
+        """DELETE /api/v1/sandboxes/{id}/vlan."""
+        data = self._request("DELETE", f"/sandboxes/{_quote(sandbox_id)}/vlan")
+        raw = data.get("sandbox") if isinstance(data, Mapping) and "sandbox" in data else data
+        return Sandbox.from_dict(raw)
+
+    # ------------------------------------------------------------------
+    # Signed Execution Receipts
+    # ------------------------------------------------------------------
+
+    def get_receipt_jwks(self) -> ReceiptJwks:
+        """GET /api/v1/.well-known/ring0-receipt-keys.json (unauthenticated JWKS)."""
+        data = self._request("GET", "/.well-known/ring0-receipt-keys.json", auth=False)
+        return ReceiptJwks.from_dict(data)
+
+    def list_org_receipts(self, *, limit: int = 50) -> list[SignedExecutionReceipt]:
+        """GET /api/v1/receipts."""
+        clamped = max(1, min(200, int(limit)))
+        data = self._request("GET", "/receipts", query={"limit": clamped})
+        items = data.get("receipts", []) if isinstance(data, Mapping) else data
+        return [SignedExecutionReceipt.from_dict(item) for item in items]
+
+    def list_sandbox_receipts(
+        self, sandbox_id: str, *, limit: int = 50
+    ) -> list[SignedExecutionReceipt]:
+        """GET /api/v1/sandboxes/{id}/receipts."""
+        clamped = max(1, min(200, int(limit)))
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/receipts",
+            query={"limit": clamped},
+        )
+        items = data.get("receipts", []) if isinstance(data, Mapping) else data
+        return [SignedExecutionReceipt.from_dict(item) for item in items]
+
+    def get_receipt(self, receipt_id: str) -> SignedExecutionReceipt:
+        """GET /api/v1/receipts/{receipt_id}."""
+        data = self._request("GET", f"/receipts/{_quote(receipt_id)}")
+        return SignedExecutionReceipt.from_dict(data)
+
+    def issue_sandbox_receipt(
+        self,
+        sandbox_id: str,
+        *,
+        workspace_diff_sha256: str | None = None,
+    ) -> SignedExecutionReceipt:
+        """POST /api/v1/sandboxes/{id}/receipt."""
+        payload: dict[str, Any] = {}
+        if workspace_diff_sha256 is not None:
+            payload["workspace_diff_sha256"] = workspace_diff_sha256
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/receipt",
+            body=payload,
+        )
+        return SignedExecutionReceipt.from_dict(data)
+
+    def verify_receipt_envelope(
+        self, envelope: DsseEnvelope | Mapping[str, Any]
+    ) -> VerifyReceiptResult:
+        """POST /api/v1/receipts/verify."""
+        env_dict = envelope.to_dict() if isinstance(envelope, DsseEnvelope) else dict(envelope)
+        data = self._request("POST", "/receipts/verify", body={"envelope": env_dict})
+        return VerifyReceiptResult.from_dict(data)
+
+    # ------------------------------------------------------------------
+    # Speculative Branching (Races & Shared Tree Spend Caps)
+    # ------------------------------------------------------------------
+
+    def start_race(
+        self,
+        sandbox_id: str,
+        *,
+        count: int,
+        name: str | None = None,
+        mode: str | None = None,
+        labels: list[str] | None = None,
+        max_compute_cost_usd: float | None = None,
+        budgets: list[BudgetRule | Mapping[str, Any]] | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+    ) -> RaceView:
+        """POST /api/v1/sandboxes/{id}/race."""
+        payload: dict[str, Any] = {"count": int(count)}
+        if name is not None:
+            payload["name"] = name
+        if mode is not None:
+            payload["mode"] = mode
+        if labels is not None:
+            payload["labels"] = list(labels)
+        if max_compute_cost_usd is not None:
+            payload["max_compute_cost_usd"] = float(max_compute_cost_usd)
+        if budgets is not None:
+            payload["budgets"] = [
+                b.to_dict() if isinstance(b, BudgetRule) else dict(b) for b in budgets
+            ]
+        pol = _policy_to_dict(network_policy)
+        if pol is not None:
+            payload["network_policy"] = pol
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/race",
+            body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
+        return RaceView.from_dict(data)
+
+    def list_races(self, *, limit: int = 50) -> list[RaceView]:
+        """GET /api/v1/races."""
+        clamped = max(1, min(200, int(limit)))
+        data = self._request("GET", "/races", query={"limit": clamped})
+        items = data.get("races", []) if isinstance(data, Mapping) else data
+        return [RaceView.from_dict(item) for item in items]
+
+    def get_race(self, race_id: str) -> RaceView:
+        """GET /api/v1/races/{race_id}."""
+        data = self._request("GET", f"/races/{_quote(race_id)}")
+        return RaceView.from_dict(data)
+
+    def get_race_diffs(self, race_id: str, *, path: str = "/workspace") -> RaceDiffsResult:
+        """GET /api/v1/races/{race_id}/diffs."""
+        data = self._request(
+            "GET",
+            f"/races/{_quote(race_id)}/diffs",
+            query={"path": path.strip() or "/workspace"},
+        )
+        return RaceDiffsResult.from_dict(data)
+
+    def promote_race(
+        self,
+        race_id: str,
+        *,
+        winner_sandbox_id: str,
+        workspace_diff_sha256: str | None = None,
+        keep_losers: bool = False,
+    ) -> PromoteRaceResult:
+        """POST /api/v1/races/{race_id}/promote."""
+        payload: dict[str, Any] = {
+            "winner_sandbox_id": winner_sandbox_id,
+            "keep_losers": bool(keep_losers),
+        }
+        if workspace_diff_sha256 is not None:
+            payload["workspace_diff_sha256"] = workspace_diff_sha256
+        data = self._request("POST", f"/races/{_quote(race_id)}/promote", body=payload)
+        return PromoteRaceResult.from_dict(data)
+
+    def cancel_race(self, race_id: str, *, keep_branches: bool = False) -> CancelRaceResult:
+        """DELETE /api/v1/races/{race_id}."""
+        data = self._request(
+            "DELETE",
+            f"/races/{_quote(race_id)}",
+            query={"keep_branches": "true"} if keep_branches else None,
+        )
+        return CancelRaceResult.from_dict(data)
+
+    # ------------------------------------------------------------------
+    # Forkable Multi-VM Stacks
+    # ------------------------------------------------------------------
+
+    def list_stacks(self) -> list[StackView]:
+        """GET /api/v1/stacks."""
+        data = self._request("GET", "/stacks")
+        items = data.get("stacks", []) if isinstance(data, Mapping) else data
+        return [StackView.from_dict(item) for item in items]
+
+    def get_stack(self, stack_id: str) -> StackView:
+        """GET /api/v1/stacks/{stack_id}."""
+        data = self._request("GET", f"/stacks/{_quote(stack_id)}")
+        return StackView.from_dict(data)
+
+    def create_stack(
+        self,
+        *,
+        name: str,
+        services: list[StackServiceSpec | Mapping[str, Any]],
+    ) -> StackView:
+        """POST /api/v1/stacks."""
+        payload = {
+            "name": name,
+            "services": [
+                s.to_dict() if isinstance(s, StackServiceSpec) else dict(s) for s in services
+            ],
+        }
+        data = self._request(
+            "POST",
+            "/stacks",
+            body=payload,
+            timeout=max(self.timeout, 180.0),
+        )
+        return StackView.from_dict(data)
+
+    def hibernate_stack(self, stack_id: str) -> StackView:
+        """POST /api/v1/stacks/{stack_id}/hibernate."""
+        data = self._request(
+            "POST",
+            f"/stacks/{_quote(stack_id)}/hibernate",
+            body={},
+            timeout=max(self.timeout, 120.0),
+        )
+        return StackView.from_dict(data)
+
+    def wake_stack(self, stack_id: str) -> StackView:
+        """POST /api/v1/stacks/{stack_id}/wake."""
+        data = self._request(
+            "POST",
+            f"/stacks/{_quote(stack_id)}/wake",
+            body={},
+            timeout=max(self.timeout, 120.0),
+        )
+        return StackView.from_dict(data)
+
+    def fork_stack(
+        self,
+        stack_id: str,
+        *,
+        name: str | None = None,
+        mode: str | None = None,
+    ) -> StackView:
+        """POST /api/v1/stacks/{stack_id}/fork."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if mode is not None:
+            payload["mode"] = mode
+        data = self._request(
+            "POST",
+            f"/stacks/{_quote(stack_id)}/fork",
+            body=payload,
+            timeout=max(self.timeout, 180.0),
+        )
+        return StackView.from_dict(data)
+
+    def delete_stack(self, stack_id: str) -> dict[str, Any]:
+        """DELETE /api/v1/stacks/{stack_id}."""
+        return dict(self._request("DELETE", f"/stacks/{_quote(stack_id)}") or {})
+
+    # ------------------------------------------------------------------
+    # Host-Side CoW Base Volumes
+    # ------------------------------------------------------------------
+
+    def list_volumes(self) -> list[VolumeView]:
+        """GET /api/v1/volumes."""
+        data = self._request("GET", "/volumes")
+        items = data.get("volumes", []) if isinstance(data, Mapping) else data
+        return [VolumeView.from_dict(item) for item in items]
+
+    def get_volume(self, id_or_slug: str) -> VolumeView:
+        """GET /api/v1/volumes/{id}."""
+        data = self._request("GET", f"/volumes/{_quote(id_or_slug)}")
+        return VolumeView.from_dict(data)
+
+    def create_volume(
+        self,
+        *,
+        name: str,
+        size_gib: int | None = None,
+        region: str | None = None,
+    ) -> VolumeView:
+        """POST /api/v1/volumes."""
+        payload: dict[str, Any] = {"name": name}
+        if size_gib is not None:
+            payload["size_gib"] = int(size_gib)
+        if region is not None:
+            payload["region"] = region
+        data = self._request("POST", "/volumes", body=payload)
+        return VolumeView.from_dict(data)
+
+    def snapshot_volume(
+        self,
+        id_or_slug: str,
+        *,
+        sandbox_id: str,
+        revision: str | None = None,
+    ) -> VolumeView:
+        """POST /api/v1/volumes/{id}/snapshot."""
+        payload: dict[str, Any] = {"sandbox_id": sandbox_id}
+        if revision is not None:
+            payload["revision"] = revision
+        data = self._request(
+            "POST",
+            f"/volumes/{_quote(id_or_slug)}/snapshot",
+            body=payload,
+            timeout=max(self.timeout, 180.0),
+        )
+        return VolumeView.from_dict(data)
+
+    def delete_volume(self, id_or_slug: str) -> dict[str, Any]:
+        """DELETE /api/v1/volumes/{id}."""
+        return dict(self._request("DELETE", f"/volumes/{_quote(id_or_slug)}") or {})
+
+    # ------------------------------------------------------------------
+    # GitHub Actions Ephemeral Runners
+    # ------------------------------------------------------------------
+
+    def list_github_actions_integrations(self) -> list[dict[str, Any]]:
+        """GET /api/v1/integrations/github-actions."""
+        data = self._request("GET", "/integrations/github-actions")
+        items = data.get("integrations", []) if isinstance(data, Mapping) else data
+        return [dict(item) for item in items]
+
+    def create_github_actions_integration(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """POST /api/v1/integrations/github-actions."""
+        return dict(self._request("POST", "/integrations/github-actions", body=dict(payload)) or {})
+
+    def get_github_actions_integration(self, integration_id: str) -> dict[str, Any]:
+        """GET /api/v1/integrations/github-actions/{id}."""
+        return dict(
+            self._request("GET", f"/integrations/github-actions/{_quote(integration_id)}") or {}
+        )
+
+    def update_github_actions_integration(
+        self, integration_id: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """PATCH /api/v1/integrations/github-actions/{id}."""
+        return dict(
+            self._request(
+                "PATCH",
+                f"/integrations/github-actions/{_quote(integration_id)}",
+                body=dict(payload),
+            )
+            or {}
+        )
+
+    def delete_github_actions_integration(self, integration_id: str) -> dict[str, Any]:
+        """DELETE /api/v1/integrations/github-actions/{id}."""
+        data = self._request("DELETE", f"/integrations/github-actions/{_quote(integration_id)}")
+        return dict(data) if isinstance(data, Mapping) else {"deleted": True, "id": integration_id}
+
+    def list_github_actions_jobs(self, integration_id: str) -> list[dict[str, Any]]:
+        """GET /api/v1/integrations/github-actions/{id}/jobs."""
+        data = self._request("GET", f"/integrations/github-actions/{_quote(integration_id)}/jobs")
+        items = data.get("jobs", []) if isinstance(data, Mapping) else data
+        return [dict(item) for item in items]
+
+    def list_all_gha_jobs(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int | None = None,
+        status: str | None = None,
+        repo: str | None = None,
+        q: str | None = None,
+        sort: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """GET /api/v1/integrations/github-actions/jobs."""
+        data = self._request(
+            "GET",
+            "/integrations/github-actions/jobs",
+            query={
+                "limit": limit,
+                "offset": offset,
+                "status": status,
+                "repo": repo,
+                "q": q,
+                "sort": sort,
+            },
+        )
+        items = data.get("jobs", []) if isinstance(data, Mapping) else data
+        return [dict(item) for item in items]
+
+    def get_gha_job_detail(self, job_id: str) -> dict[str, Any]:
+        """GET /api/v1/integrations/github-actions/jobs/{job_id}."""
+        return dict(
+            self._request("GET", f"/integrations/github-actions/jobs/{_quote(job_id)}") or {}
+        )
