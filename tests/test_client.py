@@ -144,6 +144,7 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                             "max_stack_services": 3,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
+                            "shared_slack_support": False,
                         }
                     ],
                 },
@@ -1179,6 +1180,7 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                             "max_stack_services": 3,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
+                            "shared_slack_support": False,
                         }
                     ],
                 },
@@ -1551,6 +1553,7 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(plans.plans[0].max_stored_sandboxes, 5)
         self.assertEqual(plans.plans[0].max_active_vcpus, 4)
         self.assertEqual(plans.plans[0].max_volume_total_gib, 10)
+        self.assertFalse(plans.plans[0].shared_slack_support)
         bal = self.client.get_balance()
         self.assertEqual(bal.plan_tier, "indie")
         self.assertEqual(bal.max_concurrent_sandboxes, 15)

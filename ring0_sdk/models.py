@@ -943,6 +943,7 @@ class PlanView:
     max_stack_services: int = 0
     audit_retention_days: int = 0
     idle_cleanup_days: int | None = None
+    shared_slack_support: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PlanView:
@@ -971,6 +972,7 @@ class PlanView:
             max_stack_services=int(data.get("max_stack_services", 0)),
             audit_retention_days=int(data.get("audit_retention_days", 0)),
             idle_cleanup_days=int(raw_cleanup) if raw_cleanup is not None else None,
+            shared_slack_support=bool(data.get("shared_slack_support", False)),
         )
 
 
