@@ -21,15 +21,23 @@ from .models import (
     BudgetRule,
     CancelRaceResult,
     ConsoleOverview,
+    CreateCheckpointResult,
+    DebugArtifact,
+    DebugForkResult,
     DesktopInputResult,
     DesktopRecordResult,
     DesktopStartResult,
     DesktopStopResult,
     DsseEnvelope,
+    EgressCassetteDetail,
+    EgressCassetteSummary,
     EnvironmentView,
     ExecResult,
+    FlushVcrResult,
+    FreezeDebugResult,
     HealthStatus,
     HibernateResult,
+    ListCheckpointsResult,
     NetworkPolicy,
     NetworkPolicyObservationResult,
     NetworkPolicyResult,
@@ -43,8 +51,10 @@ from .models import (
     RaceView,
     ReadFileResult,
     ReceiptJwks,
+    ResetDoomLoopResult,
     ResolveApprovalResult,
     RevokeOAuthGrantResult,
+    RewindResult,
     RunOutputResult,
     RunStatus,
     Sandbox,
@@ -58,6 +68,7 @@ from .models import (
     StackServiceSpec,
     StackView,
     StopResult,
+    VcrEntry,
     VerifyReceiptResult,
     VlanView,
     VolumeMountSpec,
@@ -310,6 +321,8 @@ class Ring0Client:
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         vlan: str | None = None,
         volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
+        rewind_buffer_size: int | None = None,
+        auto_checkpoint_on_exec: bool | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes."""
@@ -351,6 +364,10 @@ class Ring0Client:
             payload["volumes"] = [
                 v.to_dict() if isinstance(v, VolumeMountSpec) else dict(v) for v in volumes
             ]
+        if rewind_buffer_size is not None:
+            payload["rewind_buffer_size"] = int(rewind_buffer_size)
+        if auto_checkpoint_on_exec is not None:
+            payload["auto_checkpoint_on_exec"] = bool(auto_checkpoint_on_exec)
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request("POST", "/sandboxes", body=payload, headers=headers)
         return Sandbox.from_dict(data)
@@ -417,6 +434,7 @@ class Ring0Client:
         name: str | None = None,
         mode: str | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        from_checkpoint_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes/{id}/fork."""
@@ -428,6 +446,8 @@ class Ring0Client:
         pol = _policy_to_dict(network_policy)
         if pol is not None:
             payload["network_policy"] = pol
+        if from_checkpoint_id is not None:
+            payload["from_checkpoint_id"] = from_checkpoint_id
         body = payload if payload else None
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request(
@@ -541,6 +561,8 @@ class Ring0Client:
         env: Mapping[str, str] | None = None,
         timeout_secs: int | None = None,
         max_output_bytes: int | None = None,
+        freeze_on_failure: bool | None = None,
+        freeze_ttl_hours: int | None = None,
         idempotency_key: str | None = None,
     ) -> RunStatus:
         """POST /api/v1/sandboxes/{id}/runs."""
@@ -553,6 +575,10 @@ class Ring0Client:
             payload["timeout_secs"] = timeout_secs
         if max_output_bytes is not None:
             payload["max_output_bytes"] = max_output_bytes
+        if freeze_on_failure is not None:
+            payload["freeze_on_failure"] = bool(freeze_on_failure)
+        if freeze_ttl_hours is not None:
+            payload["freeze_ttl_hours"] = int(freeze_ttl_hours)
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request(
             "POST",
@@ -1393,6 +1419,7 @@ class Ring0Client:
         max_compute_cost_usd: float | None = None,
         budgets: list[BudgetRule | Mapping[str, Any]] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        from_checkpoint_id: str | None = None,
     ) -> RaceView:
         """POST /api/v1/sandboxes/{id}/race."""
         payload: dict[str, Any] = {"count": int(count)}
@@ -1411,6 +1438,8 @@ class Ring0Client:
         pol = _policy_to_dict(network_policy)
         if pol is not None:
             payload["network_policy"] = pol
+        if from_checkpoint_id is not None:
+            payload["from_checkpoint_id"] = from_checkpoint_id
         data = self._request(
             "POST",
             f"/sandboxes/{_quote(sandbox_id)}/race",
@@ -1612,9 +1641,20 @@ class Ring0Client:
         items = data.get("integrations", []) if isinstance(data, Mapping) else data
         return [dict(item) for item in items]
 
-    def create_github_actions_integration(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def create_github_actions_integration(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        freeze_on_failure: bool | None = None,
+        freeze_ttl_hours: int | None = None,
+    ) -> dict[str, Any]:
         """POST /api/v1/integrations/github-actions."""
-        return dict(self._request("POST", "/integrations/github-actions", body=dict(payload)) or {})
+        body = dict(payload)
+        if freeze_on_failure is not None:
+            body["freeze_on_failure"] = bool(freeze_on_failure)
+        if freeze_ttl_hours is not None:
+            body["freeze_ttl_hours"] = int(freeze_ttl_hours)
+        return dict(self._request("POST", "/integrations/github-actions", body=body) or {})
 
     def get_github_actions_integration(self, integration_id: str) -> dict[str, Any]:
         """GET /api/v1/integrations/github-actions/{id}."""
@@ -1623,14 +1663,24 @@ class Ring0Client:
         )
 
     def update_github_actions_integration(
-        self, integration_id: str, payload: Mapping[str, Any]
+        self,
+        integration_id: str,
+        payload: Mapping[str, Any],
+        *,
+        freeze_on_failure: bool | None = None,
+        freeze_ttl_hours: int | None = None,
     ) -> dict[str, Any]:
         """PATCH /api/v1/integrations/github-actions/{id}."""
+        body = dict(payload)
+        if freeze_on_failure is not None:
+            body["freeze_on_failure"] = bool(freeze_on_failure)
+        if freeze_ttl_hours is not None:
+            body["freeze_ttl_hours"] = int(freeze_ttl_hours)
         return dict(
             self._request(
                 "PATCH",
                 f"/integrations/github-actions/{_quote(integration_id)}",
-                body=dict(payload),
+                body=body,
             )
             or {}
         )
@@ -1875,3 +1925,177 @@ class Ring0Client:
         return dict(
             self._request("POST", "/integrations/github-app/installations/link", body=payload) or {}
         )
+
+    # ------------------------------------------------------------------
+    # Live Crash Debug Artifacts, Doom-Loop Guardrail, Checkpoints & VCR
+    # ------------------------------------------------------------------
+
+    def freeze_debug_artifact(
+        self,
+        sandbox_id: str,
+        *,
+        include_ram: bool | None = None,
+        reason: str | None = None,
+        exit_code: int | None = None,
+        ttl_hours: int | None = None,
+    ) -> FreezeDebugResult:
+        """POST /api/v1/sandboxes/{id}/freeze-debug."""
+        payload: dict[str, Any] = {}
+        if include_ram is not None:
+            payload["include_ram"] = bool(include_ram)
+        if reason is not None:
+            payload["reason"] = reason
+        if exit_code is not None:
+            payload["exit_code"] = int(exit_code)
+        if ttl_hours is not None:
+            payload["ttl_hours"] = int(ttl_hours)
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/freeze-debug",
+            body=payload if payload else None,
+            timeout=max(self.timeout, 120.0),
+        )
+        return FreezeDebugResult.from_dict(data)
+
+    def debug_fork_receipt(
+        self,
+        receipt_id: str,
+        *,
+        name: str | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+    ) -> DebugForkResult:
+        """POST /api/v1/receipts/{receipt_id}/debug-fork."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        pol = _policy_to_dict(network_policy)
+        if pol is not None:
+            payload["network_policy"] = pol
+        data = self._request(
+            "POST",
+            f"/receipts/{_quote(receipt_id)}/debug-fork",
+            body=payload if payload else None,
+            timeout=max(self.timeout, 120.0),
+        )
+        return DebugForkResult.from_dict(data)
+
+    def list_debug_artifacts(self) -> list[DebugArtifact]:
+        """GET /api/v1/debug-artifacts."""
+        data = self._request("GET", "/debug-artifacts")
+        items = data.get("debug_artifacts", []) if isinstance(data, Mapping) else (data or [])
+        return [DebugArtifact.from_dict(item) for item in items]
+
+    def delete_debug_artifact(self, artifact_id: str) -> None:
+        """DELETE /api/v1/debug-artifacts/{artifact_id} (204 No Content)."""
+        self._request("DELETE", f"/debug-artifacts/{_quote(artifact_id)}", expect_empty=True)
+
+    def reset_doom_loop(self, sandbox_id: str) -> ResetDoomLoopResult:
+        """POST /api/v1/sandboxes/{id}/doom-loop/reset."""
+        data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/doom-loop/reset")
+        return ResetDoomLoopResult.from_dict(data or {"sandbox_id": sandbox_id, "reset": False})
+
+    def create_checkpoint(
+        self,
+        sandbox_id: str,
+        *,
+        label: str | None = None,
+        include_ram: bool | None = None,
+        trigger: str | None = None,
+    ) -> CreateCheckpointResult:
+        """POST /api/v1/sandboxes/{id}/checkpoints."""
+        payload: dict[str, Any] = {}
+        if label is not None:
+            payload["label"] = label
+        if include_ram is not None:
+            payload["include_ram"] = bool(include_ram)
+        if trigger is not None:
+            payload["trigger"] = trigger
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/checkpoints",
+            body=payload if payload else None,
+            timeout=max(self.timeout, 120.0),
+        )
+        return CreateCheckpointResult.from_dict(data)
+
+    def list_checkpoints(self, sandbox_id: str) -> ListCheckpointsResult:
+        """GET /api/v1/sandboxes/{id}/checkpoints."""
+        data = self._request("GET", f"/sandboxes/{_quote(sandbox_id)}/checkpoints")
+        return ListCheckpointsResult.from_dict(data or {"sandbox_id": sandbox_id})
+
+    def rewind_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        checkpoint_id: str | None = None,
+        steps: int | None = None,
+        fork_name: str | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+    ) -> RewindResult:
+        """POST /api/v1/sandboxes/{id}/rewind."""
+        payload: dict[str, Any] = {}
+        if checkpoint_id is not None:
+            payload["checkpoint_id"] = checkpoint_id
+        if steps is not None:
+            payload["steps"] = int(steps)
+        if fork_name is not None:
+            payload["fork_name"] = fork_name
+        pol = _policy_to_dict(network_policy)
+        if pol is not None:
+            payload["network_policy"] = pol
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/rewind",
+            body=payload if payload else None,
+            timeout=max(self.timeout, 120.0),
+        )
+        return RewindResult.from_dict(data)
+
+    def delete_checkpoint(self, sandbox_id: str, checkpoint_id: str) -> None:
+        """DELETE /api/v1/sandboxes/{id}/checkpoints/{checkpoint_id} (204 No Content)."""
+        self._request(
+            "DELETE",
+            f"/sandboxes/{_quote(sandbox_id)}/checkpoints/{_quote(checkpoint_id)}",
+            expect_empty=True,
+        )
+
+    def list_cassettes(self) -> list[EgressCassetteSummary]:
+        """GET /api/v1/cassettes."""
+        data = self._request("GET", "/cassettes")
+        items = data.get("cassettes", []) if isinstance(data, Mapping) else (data or [])
+        return [EgressCassetteSummary.from_dict(item) for item in items]
+
+    def create_cassette(
+        self,
+        *,
+        name: str,
+        description: str | None = None,
+        domains: list[str] | None = None,
+        entries: list[VcrEntry | Mapping[str, Any]] | None = None,
+    ) -> EgressCassetteDetail:
+        """POST /api/v1/cassettes."""
+        payload: dict[str, Any] = {"name": name}
+        if description is not None:
+            payload["description"] = description
+        if domains is not None:
+            payload["domains"] = list(domains)
+        if entries is not None:
+            payload["entries"] = [
+                e.to_dict() if isinstance(e, VcrEntry) else dict(e) for e in entries
+            ]
+        data = self._request("POST", "/cassettes", body=payload)
+        return EgressCassetteDetail.from_dict(data)
+
+    def get_cassette(self, cassette_id: str) -> EgressCassetteDetail:
+        """GET /api/v1/cassettes/{cassette_id}."""
+        data = self._request("GET", f"/cassettes/{_quote(cassette_id)}")
+        return EgressCassetteDetail.from_dict(data)
+
+    def delete_cassette(self, cassette_id: str) -> None:
+        """DELETE /api/v1/cassettes/{cassette_id} (204 No Content)."""
+        self._request("DELETE", f"/cassettes/{_quote(cassette_id)}", expect_empty=True)
+
+    def flush_vcr(self, sandbox_id: str) -> FlushVcrResult:
+        """POST /api/v1/sandboxes/{id}/vcr/flush."""
+        data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/vcr/flush")
+        return FlushVcrResult.from_dict(data or {"sandbox_id": sandbox_id, "cassette_id": ""})

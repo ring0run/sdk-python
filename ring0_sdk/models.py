@@ -214,6 +214,208 @@ class PostgresProxyRule:
 
 
 @dataclass(slots=True)
+class DoomLoopGuard:
+    enabled: bool = False
+    max_spend_usd: float = 0.0
+    max_input_tokens: int = 0
+    max_output_tokens: int = 0
+    max_repeated_errors: int = 0
+    max_stalled_turns: int = 0
+    action: str = "hibernate"
+    webhook_url: str = ""
+    freeze_debug_artifact: bool = False
+    llm_domains: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "enabled": bool(self.enabled),
+            "max_spend_usd": float(self.max_spend_usd),
+            "max_input_tokens": int(self.max_input_tokens),
+            "max_output_tokens": int(self.max_output_tokens),
+            "max_repeated_errors": int(self.max_repeated_errors),
+            "max_stalled_turns": int(self.max_stalled_turns),
+            "action": self.action,
+            "freeze_debug_artifact": bool(self.freeze_debug_artifact),
+        }
+        if self.webhook_url:
+            out["webhook_url"] = self.webhook_url
+        if self.llm_domains:
+            out["llm_domains"] = list(self.llm_domains)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DoomLoopGuard:
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            max_spend_usd=float(data.get("max_spend_usd", 0.0) or 0.0),
+            max_input_tokens=int(data.get("max_input_tokens", 0) or 0),
+            max_output_tokens=int(data.get("max_output_tokens", 0) or 0),
+            max_repeated_errors=int(data.get("max_repeated_errors", 0) or 0),
+            max_stalled_turns=int(data.get("max_stalled_turns", 0) or 0),
+            action=str(data.get("action") or "hibernate"),
+            webhook_url=str(data.get("webhook_url") or ""),
+            freeze_debug_artifact=bool(data.get("freeze_debug_artifact", False)),
+            llm_domains=list(data.get("llm_domains") or []),
+        )
+
+
+@dataclass(slots=True)
+class DoomLoopStatus:
+    enabled: bool = False
+    triggered: bool = False
+    triggered_reason: str | None = None
+    triggered_at_unix: int | None = None
+    estimated_spend_usd: float = 0.0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    consecutive_error_count: int = 0
+    stalled_turns: int = 0
+    turn_seq: int = 0
+    action: str = "hibernate"
+    handled_at_unix: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DoomLoopStatus:
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            triggered=bool(data.get("triggered", False)),
+            triggered_reason=data.get("triggered_reason"),
+            triggered_at_unix=(
+                int(data["triggered_at_unix"])
+                if data.get("triggered_at_unix") is not None
+                else None
+            ),
+            estimated_spend_usd=float(data.get("estimated_spend_usd", 0.0) or 0.0),
+            total_input_tokens=int(data.get("total_input_tokens", 0) or 0),
+            total_output_tokens=int(data.get("total_output_tokens", 0) or 0),
+            consecutive_error_count=int(data.get("consecutive_error_count", 0) or 0),
+            stalled_turns=int(data.get("stalled_turns", 0) or 0),
+            turn_seq=int(data.get("turn_seq", 0) or 0),
+            action=str(data.get("action") or "hibernate"),
+            handled_at_unix=(
+                int(data["handled_at_unix"])
+                if data.get("handled_at_unix") is not None
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class EgressVcrPolicy:
+    mode: str = "off"
+    cassette_id: str = ""
+    domains: list[str] = field(default_factory=list)
+    on_miss: str = "fail"
+    ignore_headers: list[str] = field(default_factory=list)
+    max_entries: int = 256
+    max_body_bytes: int = 524288
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "mode": self.mode,
+            "domains": list(self.domains),
+            "on_miss": self.on_miss,
+            "max_entries": int(self.max_entries),
+            "max_body_bytes": int(self.max_body_bytes),
+        }
+        if self.cassette_id:
+            out["cassette_id"] = self.cassette_id
+        if self.ignore_headers:
+            out["ignore_headers"] = list(self.ignore_headers)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EgressVcrPolicy:
+        return cls(
+            mode=str(data.get("mode") or "off"),
+            cassette_id=str(data.get("cassette_id") or ""),
+            domains=list(data.get("domains") or []),
+            on_miss=str(data.get("on_miss") or "fail"),
+            ignore_headers=list(data.get("ignore_headers") or []),
+            max_entries=int(data.get("max_entries", 256) or 256),
+            max_body_bytes=int(data.get("max_body_bytes", 524288) or 524288),
+        )
+
+
+@dataclass(slots=True)
+class VcrStatus:
+    mode: str = "off"
+    cassette_id: str = ""
+    loaded_entries: int = 0
+    recorded_entries: int = 0
+    replay_hits: int = 0
+    replay_misses: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VcrStatus:
+        return cls(
+            mode=str(data.get("mode") or "off"),
+            cassette_id=str(data.get("cassette_id") or ""),
+            loaded_entries=int(data.get("loaded_entries", 0) or 0),
+            recorded_entries=int(data.get("recorded_entries", 0) or 0),
+            replay_hits=int(data.get("replay_hits", 0) or 0),
+            replay_misses=int(data.get("replay_misses", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
+class VcrEntry:
+    seq: int = 0
+    match_key: str = ""
+    method: str = ""
+    host: str = ""
+    path: str = ""
+    query: str = ""
+    request_body_sha256: str = ""
+    status_code: int = 200
+    status_reason: str = ""
+    response_headers: list[tuple[str, str]] = field(default_factory=list)
+    response_body_b64: str = ""
+    recorded_at_unix: int = 0
+    latency_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": int(self.seq),
+            "match_key": self.match_key,
+            "method": self.method,
+            "host": self.host,
+            "path": self.path,
+            "query": self.query,
+            "request_body_sha256": self.request_body_sha256,
+            "status_code": int(self.status_code),
+            "status_reason": self.status_reason,
+            "response_headers": [[k, v] for k, v in self.response_headers],
+            "response_body_b64": self.response_body_b64,
+            "recorded_at_unix": int(self.recorded_at_unix),
+            "latency_ms": int(self.latency_ms),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VcrEntry:
+        raw_headers = data.get("response_headers") or []
+        parsed_headers: list[tuple[str, str]] = []
+        for item in raw_headers:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                parsed_headers.append((str(item[0]), str(item[1])))
+        return cls(
+            seq=int(data.get("seq", 0) or 0),
+            match_key=str(data.get("match_key") or ""),
+            method=str(data.get("method") or ""),
+            host=str(data.get("host") or ""),
+            path=str(data.get("path") or ""),
+            query=str(data.get("query") or ""),
+            request_body_sha256=str(data.get("request_body_sha256") or ""),
+            status_code=int(data.get("status_code", 200) or 0),
+            status_reason=str(data.get("status_reason") or ""),
+            response_headers=parsed_headers,
+            response_body_b64=str(data.get("response_body_b64") or ""),
+            recorded_at_unix=int(data.get("recorded_at_unix", 0) or 0),
+            latency_ms=int(data.get("latency_ms", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
 class NetworkPolicy:
     outbound: str = "open"
     inbound: str = "ring0-only"
@@ -229,6 +431,8 @@ class NetworkPolicy:
     learn_until_unix: int | None = None
     auto_locked_unix: int | None = None
     observed_domains: list[str] = field(default_factory=list)
+    doom_loop_guard: DoomLoopGuard | Mapping[str, Any] | None = None
+    vcr: EgressVcrPolicy | Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -258,10 +462,24 @@ class NetworkPolicy:
             out["budget_group_id"] = self.budget_group_id
         if self.learn_window_secs is not None:
             out["learn_window_secs"] = int(self.learn_window_secs)
+        if self.doom_loop_guard is not None:
+            out["doom_loop_guard"] = (
+                self.doom_loop_guard.to_dict()
+                if isinstance(self.doom_loop_guard, DoomLoopGuard)
+                else dict(self.doom_loop_guard)
+            )
+        if self.vcr is not None:
+            out["vcr"] = (
+                self.vcr.to_dict()
+                if isinstance(self.vcr, EgressVcrPolicy)
+                else dict(self.vcr)
+            )
         return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicy:
+        raw_dl = data.get("doom_loop_guard")
+        raw_vcr = data.get("vcr")
         return cls(
             outbound=str(data.get("outbound", "open")),
             inbound=str(data.get("inbound", "ring0-only")),
@@ -289,6 +507,8 @@ class NetworkPolicy:
                 int(data["auto_locked_unix"]) if data.get("auto_locked_unix") is not None else None
             ),
             observed_domains=list(data.get("observed_domains") or []),
+            doom_loop_guard=DoomLoopGuard.from_dict(raw_dl) if isinstance(raw_dl, Mapping) else None,
+            vcr=EgressVcrPolicy.from_dict(raw_vcr) if isinstance(raw_vcr, Mapping) else None,
         )
 
 
@@ -386,11 +606,16 @@ class Sandbox:
     vlan_ip: str | None = None
     internal_dns: str | None = None
     attached_volumes: list[SandboxAttachedVolume] = field(default_factory=list)
+    rewind_buffer_size: int = 0
+    auto_checkpoint_on_exec: bool = False
+    doom_loop_status: DoomLoopStatus | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Sandbox:
         raw_pol = data.get("network_policy")
         pol = NetworkPolicy.from_dict(raw_pol) if isinstance(raw_pol, Mapping) else None
+        raw_dl = data.get("doom_loop_status")
+        dl_status = DoomLoopStatus.from_dict(raw_dl) if isinstance(raw_dl, Mapping) else None
         return cls(
             id=str(data["id"]),
             name=data.get("name"),
@@ -415,6 +640,9 @@ class Sandbox:
             attached_volumes=[
                 SandboxAttachedVolume.from_dict(v) for v in (data.get("attached_volumes") or [])
             ],
+            rewind_buffer_size=int(data.get("rewind_buffer_size", 0) or 0),
+            auto_checkpoint_on_exec=bool(data.get("auto_checkpoint_on_exec", False)),
+            doom_loop_status=dl_status,
             last_state_change_unix=int(data.get("last_state_change_unix", 0)),
             created_at=str(data.get("created_at", "")),
         )
@@ -499,6 +727,10 @@ class RunStatus:
     error: str | None
     output_retention_bytes: int
     output_retention_secs: int
+    freeze_on_failure: bool = False
+    freeze_ttl_hours: int = 48
+    debug_receipt_id: str | None = None
+    debug_artifact_id: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RunStatus:
@@ -522,6 +754,10 @@ class RunStatus:
             error=str(data["error"]) if data.get("error") is not None else None,
             output_retention_bytes=int(data.get("output_retention_bytes", 0)),
             output_retention_secs=int(data.get("output_retention_secs", 0)),
+            freeze_on_failure=bool(data.get("freeze_on_failure", False)),
+            freeze_ttl_hours=int(data.get("freeze_ttl_hours", 48) or 48),
+            debug_receipt_id=data.get("debug_receipt_id"),
+            debug_artifact_id=data.get("debug_artifact_id"),
         )
 
 
@@ -1322,9 +1558,14 @@ class NetworkPolicyObservationResult:
     learn_started_unix: int | None = None
     learn_until_unix: int | None = None
     auto_locked_unix: int | None = None
+    recent_egress_trace: list[ReceiptEgressTraceEntry] = field(default_factory=list)
+    doom_loop_status: DoomLoopStatus | None = None
+    vcr_status: VcrStatus | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicyObservationResult:
+        raw_dl = data.get("doom_loop_status")
+        raw_vcr = data.get("vcr_status")
         return cls(
             sandbox_id=str(data.get("sandbox_id", "")),
             outbound=str(data.get("outbound", "")),
@@ -1351,6 +1592,13 @@ class NetworkPolicyObservationResult:
             auto_locked_unix=(
                 int(data["auto_locked_unix"]) if data.get("auto_locked_unix") is not None else None
             ),
+            recent_egress_trace=[
+                ReceiptEgressTraceEntry.from_dict(t)
+                for t in (data.get("recent_egress_trace") or [])
+                if isinstance(t, Mapping)
+            ],
+            doom_loop_status=DoomLoopStatus.from_dict(raw_dl) if isinstance(raw_dl, Mapping) else None,
+            vcr_status=VcrStatus.from_dict(raw_vcr) if isinstance(raw_vcr, Mapping) else None,
         )
 
 
@@ -1651,6 +1899,13 @@ class SignedExecutionReceipt:
     issued_at: str
     envelope: DsseEnvelope
     receipt: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def debug_artifact(self) -> ReceiptDebugArtifact | None:
+        raw = self.receipt.get("debug_artifact")
+        if isinstance(raw, Mapping):
+            return ReceiptDebugArtifact.from_dict(raw)
+        return None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SignedExecutionReceipt:
@@ -2027,4 +2282,323 @@ class BillingSessionUrlResult:
         return cls(
             url=str(data.get("url", "")),
             session_id=data.get("session_id"),
+        )
+
+
+@dataclass(slots=True)
+class ReceiptEgressTraceEntry:
+    ts_unix: int
+    proto: str
+    action: str
+    domain: str
+    method: str = ""
+    path: str = ""
+    status_code: int = 0
+    duration_ms: int = 0
+    rule_id: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReceiptEgressTraceEntry:
+        return cls(
+            ts_unix=int(data.get("ts_unix", 0) or 0),
+            proto=str(data.get("proto") or ""),
+            action=str(data.get("action") or ""),
+            domain=str(data.get("domain") or ""),
+            method=str(data.get("method") or ""),
+            path=str(data.get("path") or ""),
+            status_code=int(data.get("status_code", 0) or 0),
+            duration_ms=int(data.get("duration_ms", 0) or 0),
+            rule_id=str(data.get("rule_id") or ""),
+        )
+
+
+@dataclass(slots=True)
+class ReceiptDebugArtifact:
+    artifact_id: str
+    node_id: str
+    includes_ram: bool
+    size_mib: int
+    expires_at_unix: int
+    console_url: str
+    debug_cli: str
+    failure_reason: str = ""
+    exit_code: int | None = None
+    recent_egress_trace: list[ReceiptEgressTraceEntry] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReceiptDebugArtifact:
+        return cls(
+            artifact_id=str(data.get("artifact_id") or ""),
+            node_id=str(data.get("node_id") or ""),
+            includes_ram=bool(data.get("includes_ram", False)),
+            size_mib=int(data.get("size_mib", 0) or 0),
+            failure_reason=str(data.get("failure_reason") or ""),
+            exit_code=int(data["exit_code"]) if data.get("exit_code") is not None else None,
+            expires_at_unix=int(data.get("expires_at_unix", 0) or 0),
+            console_url=str(data.get("console_url") or ""),
+            debug_cli=str(data.get("debug_cli") or ""),
+            recent_egress_trace=[
+                ReceiptEgressTraceEntry.from_dict(t)
+                for t in (data.get("recent_egress_trace") or [])
+                if isinstance(t, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class DebugArtifact:
+    id: str
+    org_id: str
+    sandbox_id: str
+    node_id: str
+    includes_ram: bool
+    size_mib: int
+    vcpus: int
+    memory_mib: int
+    disk_gib: int
+    nested_kvm: bool
+    failure_reason: str
+    expires_at_unix: int
+    expired: bool
+    console_url: str
+    debug_cli: str
+    created_at: str
+    receipt_id: str | None = None
+    exit_code: int | None = None
+    recent_egress_trace: list[ReceiptEgressTraceEntry] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DebugArtifact:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            receipt_id=data.get("receipt_id"),
+            sandbox_id=str(data.get("sandbox_id") or ""),
+            node_id=str(data.get("node_id") or ""),
+            includes_ram=bool(data.get("includes_ram", False)),
+            size_mib=int(data.get("size_mib", 0) or 0),
+            vcpus=int(data.get("vcpus", 0) or 0),
+            memory_mib=int(data.get("memory_mib", 0) or 0),
+            disk_gib=int(data.get("disk_gib", 0) or 0),
+            nested_kvm=bool(data.get("nested_kvm", False)),
+            failure_reason=str(data.get("failure_reason") or ""),
+            exit_code=int(data["exit_code"]) if data.get("exit_code") is not None else None,
+            recent_egress_trace=[
+                ReceiptEgressTraceEntry.from_dict(t)
+                for t in (data.get("recent_egress_trace") or [])
+                if isinstance(t, Mapping)
+            ],
+            expires_at_unix=int(data.get("expires_at_unix", 0) or 0),
+            expired=bool(data.get("expired", False)),
+            console_url=str(data.get("console_url") or ""),
+            debug_cli=str(data.get("debug_cli") or ""),
+            created_at=str(data.get("created_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class FreezeDebugResult:
+    artifact: DebugArtifact
+    receipt: SignedExecutionReceipt
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FreezeDebugResult:
+        return cls(
+            artifact=DebugArtifact.from_dict(data.get("artifact") or {}),
+            receipt=SignedExecutionReceipt.from_dict(data.get("receipt") or {}),
+        )
+
+
+@dataclass(slots=True)
+class DebugForkResult:
+    sandbox: Sandbox
+    artifact_id: str
+    receipt_id: str | None = None
+    fork_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DebugForkResult:
+        return cls(
+            sandbox=Sandbox.from_dict(data.get("sandbox") or {}),
+            artifact_id=str(data.get("artifact_id") or ""),
+            receipt_id=data.get("receipt_id"),
+            fork_ms=int(data.get("fork_ms", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
+class ResetDoomLoopResult:
+    sandbox_id: str
+    reset: bool
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ResetDoomLoopResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id") or ""),
+            reset=bool(data.get("reset", False)),
+        )
+
+
+@dataclass(slots=True)
+class SandboxCheckpoint:
+    id: str
+    org_id: str
+    sandbox_id: str
+    step_index: int
+    trigger: str
+    label: str
+    includes_ram: bool
+    size_mib: int
+    zfs_snapshot_name: str
+    created_at: str
+    created_at_unix: int
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SandboxCheckpoint:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            sandbox_id=str(data.get("sandbox_id") or ""),
+            step_index=int(data.get("step_index", 0) or 0),
+            trigger=str(data.get("trigger") or ""),
+            label=str(data.get("label") or ""),
+            includes_ram=bool(data.get("includes_ram", False)),
+            size_mib=int(data.get("size_mib", 0) or 0),
+            zfs_snapshot_name=str(data.get("zfs_snapshot_name") or ""),
+            created_at=str(data.get("created_at") or ""),
+            created_at_unix=int(data.get("created_at_unix", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
+class CreateCheckpointResult:
+    checkpoint: SandboxCheckpoint
+    capture_ms: int = 0
+    evicted_checkpoint_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CreateCheckpointResult:
+        return cls(
+            checkpoint=SandboxCheckpoint.from_dict(data.get("checkpoint") or {}),
+            capture_ms=int(data.get("capture_ms", 0) or 0),
+            evicted_checkpoint_ids=list(data.get("evicted_checkpoint_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class ListCheckpointsResult:
+    sandbox_id: str
+    rewind_buffer_size: int = 0
+    auto_checkpoint_on_exec: bool = False
+    checkpoints: list[SandboxCheckpoint] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ListCheckpointsResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id") or ""),
+            rewind_buffer_size=int(data.get("rewind_buffer_size", 0) or 0),
+            auto_checkpoint_on_exec=bool(data.get("auto_checkpoint_on_exec", False)),
+            checkpoints=[
+                SandboxCheckpoint.from_dict(c)
+                for c in (data.get("checkpoints") or [])
+                if isinstance(c, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class RewindResult:
+    mode: str
+    sandbox: Sandbox
+    rewound_to_checkpoint_id: str
+    rewind_ms: int = 0
+    pruned_newer_checkpoint_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RewindResult:
+        return cls(
+            mode=str(data.get("mode") or "in_place"),
+            sandbox=Sandbox.from_dict(data.get("sandbox") or {}),
+            rewound_to_checkpoint_id=str(data.get("rewound_to_checkpoint_id") or ""),
+            rewind_ms=int(data.get("rewind_ms", 0) or 0),
+            pruned_newer_checkpoint_ids=list(data.get("pruned_newer_checkpoint_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class EgressCassetteSummary:
+    id: str
+    org_id: str
+    name: str
+    description: str = ""
+    source_sandbox_id: str | None = None
+    domains: list[str] = field(default_factory=list)
+    entry_count: int = 0
+    size_bytes: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EgressCassetteSummary:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            source_sandbox_id=data.get("source_sandbox_id"),
+            domains=list(data.get("domains") or []),
+            entry_count=int(data.get("entry_count", 0) or 0),
+            size_bytes=int(data.get("size_bytes", 0) or 0),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class EgressCassetteDetail:
+    id: str
+    org_id: str
+    name: str
+    description: str = ""
+    source_sandbox_id: str | None = None
+    domains: list[str] = field(default_factory=list)
+    entry_count: int = 0
+    size_bytes: int = 0
+    created_at: str = ""
+    updated_at: str = ""
+    entries: list[VcrEntry] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EgressCassetteDetail:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            source_sandbox_id=data.get("source_sandbox_id"),
+            domains=list(data.get("domains") or []),
+            entry_count=int(data.get("entry_count", 0) or 0),
+            size_bytes=int(data.get("size_bytes", 0) or 0),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+            entries=[
+                VcrEntry.from_dict(e) for e in (data.get("entries") or []) if isinstance(e, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class FlushVcrResult:
+    sandbox_id: str
+    cassette_id: str
+    flushed_entries: int = 0
+    total_entries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FlushVcrResult:
+        return cls(
+            sandbox_id=str(data.get("sandbox_id") or ""),
+            cassette_id=str(data.get("cassette_id") or ""),
+            flushed_entries=int(data.get("flushed_entries", 0) or 0),
+            total_entries=int(data.get("total_entries", 0) or 0),
         )

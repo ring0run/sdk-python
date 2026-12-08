@@ -28,16 +28,34 @@ from ring0_sdk import (  # noqa: E402
     ApprovalRule,
     BudgetRule,
     ConsoleOverview,
+    CreateCheckpointResult,
     CredentialRule,
+    DebugArtifact,
+    DebugForkResult,
+    DoomLoopGuard,
+    DoomLoopStatus,
     DsseEnvelope,
+    EgressCassetteDetail,
+    EgressCassetteSummary,
+    EgressVcrPolicy,
     ExecResult,
+    FlushVcrResult,
+    FreezeDebugResult,
     GitPushRule,
+    ListCheckpointsResult,
     NetworkPolicy,
     PostgresProxyRule,
+    ReceiptDebugArtifact,
+    ReceiptEgressTraceEntry,
+    ResetDoomLoopResult,
+    RewindResult,
     Ring0Client,
     Ring0Error,
+    SandboxCheckpoint,
     ScreenshotResult,
     StackServiceSpec,
+    VcrEntry,
+    VcrStatus,
     VolumeMountSpec,
 )
 
@@ -1664,10 +1682,462 @@ class TestApiParity(unittest.TestCase):
                 if op not in py_ops:
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
+                len(catalog["tools"]),
+                139,
+                f"expected 139 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+            )
+            self.assertEqual(
                 missing,
                 [],
                 f"Python SDK is missing canonical API operations: {', '.join(missing)}",
             )
+
+    def test_wave1_and_wave2_debug_doom_loop_checkpoints_and_vcr(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+        sample_trace = {
+            "ts_unix": 1700000100,
+            "proto": "https",
+            "action": "allow",
+            "domain": "api.anthropic.com",
+            "method": "POST",
+            "path": "/v1/messages",
+            "status_code": 200,
+            "duration_ms": 640,
+            "rule_id": "anthropic-key",
+        }
+        sample_dl_status = {
+            "enabled": True,
+            "triggered": False,
+            "estimated_spend_usd": 0.42,
+            "total_input_tokens": 12000,
+            "total_output_tokens": 3400,
+            "consecutive_error_count": 0,
+            "stalled_turns": 0,
+            "turn_seq": 3,
+            "action": "hibernate",
+        }
+        sample_sbx = _sample_sandbox(
+            id="sbx-w12",
+            name="agent-w12",
+            rewind_buffer_size=4,
+            auto_checkpoint_on_exec=True,
+            doom_loop_status=sample_dl_status,
+        )
+        sample_artifact = {
+            "id": "dbg-01",
+            "org_id": "org-1",
+            "receipt_id": "rcpt-dbg-01",
+            "sandbox_id": "sbx-w12",
+            "node_id": "ny2-01",
+            "includes_ram": True,
+            "size_mib": 512,
+            "vcpus": 2,
+            "memory_mib": 4096,
+            "disk_gib": 20,
+            "nested_kvm": False,
+            "failure_reason": "pytest failed",
+            "exit_code": 1,
+            "recent_egress_trace": [sample_trace],
+            "expires_at_unix": 1700172800,
+            "expired": False,
+            "console_url": "https://ring0.run/console/receipts?receipt=rcpt-dbg-01",
+            "debug_cli": "ring0 debug rcpt-dbg-01",
+            "created_at": "2026-12-08T00:00:00Z",
+        }
+        sample_receipt = {
+            "id": "rcpt-dbg-01",
+            "org_id": "org-1",
+            "sandbox_id": "sbx-w12",
+            "trigger": "debug_freeze",
+            "key_id": "r0-ed25519-py",
+            "payload_sha256": "deadbeef",
+            "issued_at": "2026-12-08T00:00:00Z",
+            "envelope": {
+                "payloadType": "application/vnd.ring0.receipt+json",
+                "payload": "e30=",
+                "signatures": [],
+            },
+            "receipt": {
+                "receipt_id": "rcpt-dbg-01",
+                "sandbox_id": "sbx-w12",
+                "debug_artifact": {
+                    "artifact_id": "dbg-01",
+                    "node_id": "ny2-01",
+                    "includes_ram": True,
+                    "size_mib": 512,
+                    "failure_reason": "pytest failed",
+                    "exit_code": 1,
+                    "expires_at_unix": 1700172800,
+                    "console_url": "https://ring0.run/console/receipts?receipt=rcpt-dbg-01",
+                    "debug_cli": "ring0 debug rcpt-dbg-01",
+                    "recent_egress_trace": [sample_trace],
+                },
+            },
+        }
+        sample_ckpt = {
+            "id": "ckpt-01",
+            "org_id": "org-1",
+            "sandbox_id": "sbx-w12",
+            "step_index": 1,
+            "trigger": "manual",
+            "label": "before-refactor",
+            "includes_ram": True,
+            "size_mib": 128,
+            "zfs_snapshot_name": "tank/sbx-w12@ckpt-01",
+            "created_at": "2026-12-08T00:00:00Z",
+            "created_at_unix": 1700000050,
+        }
+        sample_entry = {
+            "seq": 1,
+            "match_key": "GET:api.example.com:/v1/items:",
+            "method": "GET",
+            "host": "api.example.com",
+            "path": "/v1/items",
+            "query": "",
+            "request_body_sha256": "",
+            "status_code": 200,
+            "status_reason": "OK",
+            "response_headers": [["content-type", "application/json"]],
+            "response_body_b64": "W10=",
+            "recorded_at_unix": 1700000060,
+            "latency_ms": 42,
+        }
+        sample_cas_summary = {
+            "id": "cas-01",
+            "org_id": "org-1",
+            "name": "eval-suite-v1",
+            "description": "Deterministic eval fixture",
+            "source_sandbox_id": "sbx-w12",
+            "domains": ["api.example.com"],
+            "entry_count": 1,
+            "size_bytes": 256,
+            "created_at": "2026-12-08T00:00:00Z",
+            "updated_at": "2026-12-08T00:00:00Z",
+        }
+        sample_cas_detail = {**sample_cas_summary, "entries": [sample_entry]}
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            auth: bool = True,
+            raw_bytes: bool = False,
+            expect_empty: bool = False,
+            timeout: float | None = None,
+        ) -> Any:
+            calls.append({"method": method, "path": path, "body": body})
+            if method == "POST" and path == "/sandboxes":
+                return sample_sbx
+            if method == "POST" and path == "/sandboxes/sbx-w12/fork":
+                return {**sample_sbx, "id": "sbx-w12-fork", "name": "fork-from-ckpt"}
+            if method == "POST" and path == "/sandboxes/sbx-w12/race":
+                return {
+                    "race": {
+                        "id": "race-w12",
+                        "org_id": "org-1",
+                        "source_sandbox_id": "sbx-w12",
+                        "status": "running",
+                        "budget_group_id": "bg-w12",
+                        "branch_ids": ["sbx-r1", "sbx-r2"],
+                    },
+                    "branches": [sample_sbx],
+                    "total_compute_cost_usd": 0.0,
+                }
+            if method == "POST" and path == "/sandboxes/sbx-w12/runs":
+                return {
+                    "run_id": "run-w12",
+                    "sandbox_id": "sbx-w12",
+                    "cmd": "pytest",
+                    "cwd": "/workspace",
+                    "state": "exited",
+                    "exit_code": 1,
+                    "started_at_unix": 1700000000,
+                    "finished_at_unix": 1700000005,
+                    "duration_ms": 5000,
+                    "total_bytes": 120,
+                    "retained_from_offset": 0,
+                    "truncated": False,
+                    "error": None,
+                    "output_retention_bytes": 16777216,
+                    "output_retention_secs": 86400,
+                    "freeze_on_failure": True,
+                    "freeze_ttl_hours": 72,
+                    "debug_receipt_id": "rcpt-dbg-01",
+                    "debug_artifact_id": "dbg-01",
+                }
+            if method == "GET" and path == "/sandboxes/sbx-w12/network-policy/observations":
+                return {
+                    "sandbox_id": "sbx-w12",
+                    "outbound": "allow",
+                    "auto_locked": False,
+                    "allow_domains": ["api.anthropic.com"],
+                    "observed_domains": [],
+                    "blocked_domains": [],
+                    "suggested_wildcards": [],
+                    "recent_egress_trace": [sample_trace],
+                    "doom_loop_status": sample_dl_status,
+                    "vcr_status": {
+                        "mode": "record",
+                        "cassette_id": "cas-01",
+                        "loaded_entries": 0,
+                        "recorded_entries": 1,
+                        "replay_hits": 0,
+                        "replay_misses": 0,
+                    },
+                }
+            if method == "POST" and path == "/integrations/github-actions":
+                return {"id": "gha-w12", "freeze_on_failure": True, "freeze_ttl_hours": 24}
+            if method == "PATCH" and path == "/integrations/github-actions/gha-w12":
+                return {"id": "gha-w12", "freeze_on_failure": False, "freeze_ttl_hours": 48}
+            if method == "POST" and path == "/sandboxes/sbx-w12/freeze-debug":
+                return {"artifact": sample_artifact, "receipt": sample_receipt}
+            if method == "POST" and path == "/receipts/rcpt-dbg-01/debug-fork":
+                return {
+                    "sandbox": {**sample_sbx, "id": "sbx-debug-1", "name": "debug-session"},
+                    "artifact_id": "dbg-01",
+                    "receipt_id": "rcpt-dbg-01",
+                    "fork_ms": 185,
+                }
+            if method == "GET" and path == "/debug-artifacts":
+                return {"debug_artifacts": [sample_artifact]}
+            if method == "DELETE" and path == "/debug-artifacts/dbg-01":
+                return None
+            if method == "POST" and path == "/sandboxes/sbx-w12/doom-loop/reset":
+                return {"sandbox_id": "sbx-w12", "reset": True}
+            if method == "POST" and path == "/sandboxes/sbx-w12/checkpoints":
+                return {"checkpoint": sample_ckpt, "capture_ms": 48, "evicted_checkpoint_ids": []}
+            if method == "GET" and path == "/sandboxes/sbx-w12/checkpoints":
+                return {
+                    "sandbox_id": "sbx-w12",
+                    "rewind_buffer_size": 4,
+                    "auto_checkpoint_on_exec": True,
+                    "checkpoints": [sample_ckpt],
+                }
+            if method == "POST" and path == "/sandboxes/sbx-w12/rewind":
+                is_fork = isinstance(body, dict) and bool(body.get("fork_name"))
+                return {
+                    "mode": "fork" if is_fork else "in_place",
+                    "sandbox": {**sample_sbx, "id": "sbx-branch-1", "name": body["fork_name"]}
+                    if is_fork
+                    else sample_sbx,
+                    "rewound_to_checkpoint_id": "ckpt-01",
+                    "rewind_ms": 63,
+                    "pruned_newer_checkpoint_ids": [] if is_fork else ["ckpt-02"],
+                }
+            if method == "DELETE" and path == "/sandboxes/sbx-w12/checkpoints/ckpt-01":
+                return None
+            if method == "GET" and path == "/cassettes":
+                return {"cassettes": [sample_cas_summary]}
+            if method == "POST" and path == "/cassettes":
+                return sample_cas_detail
+            if method == "GET" and path == "/cassettes/cas-01":
+                return sample_cas_detail
+            if method == "DELETE" and path == "/cassettes/cas-01":
+                return None
+            if method == "POST" and path == "/sandboxes/sbx-w12/vcr/flush":
+                return {
+                    "sandbox_id": "sbx-w12",
+                    "cassette_id": "cas-01",
+                    "flushed_entries": 1,
+                    "total_entries": 1,
+                }
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            # Extended existing methods & dataclasses
+            pol = NetworkPolicy(
+                outbound="allow",
+                allow_domains=["api.anthropic.com", "api.example.com"],
+                doom_loop_guard=DoomLoopGuard(
+                    enabled=True,
+                    max_spend_usd=5.0,
+                    max_repeated_errors=4,
+                    action="hibernate",
+                    freeze_debug_artifact=True,
+                ),
+                vcr=EgressVcrPolicy(
+                    mode="record",
+                    cassette_id="cas-01",
+                    domains=["api.example.com"],
+                    on_miss="fail",
+                ),
+            )
+            sbx = self.client.create_sandbox(
+                name="agent-w12",
+                network_policy=pol,
+                rewind_buffer_size=4,
+                auto_checkpoint_on_exec=True,
+            )
+            self.assertEqual(sbx.rewind_buffer_size, 4)
+            self.assertTrue(sbx.auto_checkpoint_on_exec)
+            self.assertIsInstance(sbx.doom_loop_status, DoomLoopStatus)
+            assert sbx.doom_loop_status is not None
+            self.assertEqual(sbx.doom_loop_status.turn_seq, 3)
+            self.assertEqual(calls[-1]["body"]["rewind_buffer_size"], 4)
+            self.assertTrue(calls[-1]["body"]["auto_checkpoint_on_exec"])
+            self.assertTrue(calls[-1]["body"]["network_policy"]["doom_loop_guard"]["enabled"])
+            self.assertEqual(calls[-1]["body"]["network_policy"]["vcr"]["mode"], "record")
+
+            self.client.fork_sandbox("sbx-w12", name="fork-from-ckpt", from_checkpoint_id="ckpt-01")
+            self.assertEqual(calls[-1]["body"]["from_checkpoint_id"], "ckpt-01")
+
+            self.client.start_race("sbx-w12", count=2, from_checkpoint_id="ckpt-01")
+            self.assertEqual(calls[-1]["body"]["from_checkpoint_id"], "ckpt-01")
+
+            run = self.client.start_run(
+                "sbx-w12", "pytest", freeze_on_failure=True, freeze_ttl_hours=72
+            )
+            self.assertTrue(run.freeze_on_failure)
+            self.assertEqual(run.freeze_ttl_hours, 72)
+            self.assertEqual(run.debug_receipt_id, "rcpt-dbg-01")
+            self.assertEqual(run.debug_artifact_id, "dbg-01")
+            self.assertTrue(calls[-1]["body"]["freeze_on_failure"])
+            self.assertEqual(calls[-1]["body"]["freeze_ttl_hours"], 72)
+
+            obs = self.client.get_network_policy_observations("sbx-w12")
+            self.assertEqual(len(obs.recent_egress_trace), 1)
+            self.assertIsInstance(obs.recent_egress_trace[0], ReceiptEgressTraceEntry)
+            self.assertIsInstance(obs.doom_loop_status, DoomLoopStatus)
+            self.assertIsInstance(obs.vcr_status, VcrStatus)
+            assert obs.vcr_status is not None
+            self.assertEqual(obs.vcr_status.cassette_id, "cas-01")
+
+            self.client.create_github_actions_integration(
+                {"name": "ci-freeze", "scope": "repo", "owner": "acme", "repo": "app"},
+                freeze_on_failure=True,
+                freeze_ttl_hours=24,
+            )
+            self.assertTrue(calls[-1]["body"]["freeze_on_failure"])
+            self.assertEqual(calls[-1]["body"]["freeze_ttl_hours"], 24)
+
+            self.client.update_github_actions_integration(
+                "gha-w12",
+                {},
+                freeze_on_failure=False,
+                freeze_ttl_hours=48,
+            )
+            self.assertFalse(calls[-1]["body"]["freeze_on_failure"])
+            self.assertEqual(calls[-1]["body"]["freeze_ttl_hours"], 48)
+
+            # 1-4: Debug artifacts & debug-fork
+            frozen = self.client.freeze_debug_artifact(
+                "sbx-w12", include_ram=True, reason="pytest failed", exit_code=1, ttl_hours=48
+            )
+            self.assertIsInstance(frozen, FreezeDebugResult)
+            self.assertIsInstance(frozen.artifact, DebugArtifact)
+            self.assertEqual(frozen.artifact.id, "dbg-01")
+            self.assertIsInstance(frozen.receipt.debug_artifact, ReceiptDebugArtifact)
+            assert frozen.receipt.debug_artifact is not None
+            self.assertEqual(frozen.receipt.debug_artifact.artifact_id, "dbg-01")
+
+            forked_dbg = self.client.debug_fork_receipt(
+                "rcpt-dbg-01",
+                name="debug-session",
+                network_policy=NetworkPolicy(outbound="deny"),
+            )
+            self.assertIsInstance(forked_dbg, DebugForkResult)
+            self.assertEqual(forked_dbg.sandbox.id, "sbx-debug-1")
+            self.assertEqual(forked_dbg.fork_ms, 185)
+
+            artifacts = self.client.list_debug_artifacts()
+            self.assertEqual(len(artifacts), 1)
+            self.assertEqual(artifacts[0].id, "dbg-01")
+
+            self.assertIsNone(self.client.delete_debug_artifact("dbg-01"))
+
+            # 5: Doom-loop reset
+            dl_reset = self.client.reset_doom_loop("sbx-w12")
+            self.assertIsInstance(dl_reset, ResetDoomLoopResult)
+            self.assertTrue(dl_reset.reset)
+
+            # 6-9: Checkpoints & rewind
+            ckpt_res = self.client.create_checkpoint(
+                "sbx-w12", label="before-refactor", include_ram=True, trigger="manual"
+            )
+            self.assertIsInstance(ckpt_res, CreateCheckpointResult)
+            self.assertIsInstance(ckpt_res.checkpoint, SandboxCheckpoint)
+            self.assertEqual(ckpt_res.checkpoint.id, "ckpt-01")
+            self.assertEqual(ckpt_res.capture_ms, 48)
+
+            ckpt_list = self.client.list_checkpoints("sbx-w12")
+            self.assertIsInstance(ckpt_list, ListCheckpointsResult)
+            self.assertEqual(ckpt_list.rewind_buffer_size, 4)
+            self.assertEqual(len(ckpt_list.checkpoints), 1)
+
+            rw_in_place = self.client.rewind_sandbox("sbx-w12", steps=1)
+            self.assertIsInstance(rw_in_place, RewindResult)
+            self.assertEqual(rw_in_place.mode, "in_place")
+            self.assertEqual(rw_in_place.pruned_newer_checkpoint_ids, ["ckpt-02"])
+
+            rw_fork = self.client.rewind_sandbox(
+                "sbx-w12", checkpoint_id="ckpt-01", fork_name="alt-branch"
+            )
+            self.assertEqual(rw_fork.mode, "fork")
+            self.assertEqual(rw_fork.sandbox.name, "alt-branch")
+
+            self.assertIsNone(self.client.delete_checkpoint("sbx-w12", "ckpt-01"))
+
+            # 10-14: VCR cassettes & flush
+            entry_obj = VcrEntry(
+                seq=1,
+                match_key="GET:api.example.com:/v1/items:",
+                method="GET",
+                host="api.example.com",
+                path="/v1/items",
+                status_code=200,
+                status_reason="OK",
+                response_headers=[("content-type", "application/json")],
+                response_body_b64="W10=",
+            )
+            cas_created = self.client.create_cassette(
+                name="eval-suite-v1",
+                description="Deterministic eval fixture",
+                domains=["api.example.com"],
+                entries=[entry_obj],
+            )
+            self.assertIsInstance(cas_created, EgressCassetteDetail)
+            self.assertEqual(cas_created.id, "cas-01")
+            self.assertEqual(len(cas_created.entries), 1)
+
+            cassettes = self.client.list_cassettes()
+            self.assertEqual(len(cassettes), 1)
+            self.assertIsInstance(cassettes[0], EgressCassetteSummary)
+            self.assertEqual(cassettes[0].name, "eval-suite-v1")
+
+            cas_got = self.client.get_cassette("cas-01")
+            self.assertEqual(cas_got.entries[0].status_code, 200)
+            self.assertEqual(cas_got.entries[0].response_headers, [("content-type", "application/json")])
+
+            flushed = self.client.flush_vcr("sbx-w12")
+            self.assertIsInstance(flushed, FlushVcrResult)
+            self.assertEqual(flushed.cassette_id, "cas-01")
+            self.assertEqual(flushed.flushed_entries, 1)
+
+            self.assertIsNone(self.client.delete_cassette("cas-01"))
+
+        visited = {(c["method"], c["path"]) for c in calls}
+        for expected in [
+            ("POST", "/sandboxes/sbx-w12/freeze-debug"),
+            ("POST", "/receipts/rcpt-dbg-01/debug-fork"),
+            ("GET", "/debug-artifacts"),
+            ("DELETE", "/debug-artifacts/dbg-01"),
+            ("POST", "/sandboxes/sbx-w12/doom-loop/reset"),
+            ("POST", "/sandboxes/sbx-w12/checkpoints"),
+            ("GET", "/sandboxes/sbx-w12/checkpoints"),
+            ("POST", "/sandboxes/sbx-w12/rewind"),
+            ("DELETE", "/sandboxes/sbx-w12/checkpoints/ckpt-01"),
+            ("GET", "/cassettes"),
+            ("POST", "/cassettes"),
+            ("GET", "/cassettes/cas-01"),
+            ("DELETE", "/cassettes/cas-01"),
+            ("POST", "/sandboxes/sbx-w12/vcr/flush"),
+        ]:
+            self.assertIn(expected, visited)
 
 
 if __name__ == "__main__":
