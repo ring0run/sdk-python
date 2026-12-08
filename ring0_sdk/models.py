@@ -1969,3 +1969,62 @@ class VolumeView:
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
         )
+
+
+@dataclass(slots=True)
+class OAuthGrantView:
+    id: str
+    client_id: str
+    client_name: str
+    user_email: str
+    org_id: str
+    scopes: list[str] = field(default_factory=list)
+    resource: str = ""
+    created_at_unix: int = 0
+    last_used_at_unix: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> OAuthGrantView:
+        return cls(
+            id=str(data.get("id", "")),
+            client_id=str(data.get("client_id", "")),
+            client_name=str(data.get("client_name", "")),
+            user_email=str(data.get("user_email", "")),
+            org_id=str(data.get("org_id", "")),
+            scopes=list(data.get("scopes") or []),
+            resource=str(data.get("resource", "")),
+            created_at_unix=int(data.get("created_at_unix", 0)),
+            last_used_at_unix=(
+                int(data["last_used_at_unix"])
+                if data.get("last_used_at_unix") is not None
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class RevokeOAuthGrantResult:
+    revoked: bool
+    id: str
+    client_name: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RevokeOAuthGrantResult:
+        return cls(
+            revoked=bool(data.get("revoked", True)),
+            id=str(data.get("id", "")),
+            client_name=data.get("client_name"),
+        )
+
+
+@dataclass(slots=True)
+class BillingSessionUrlResult:
+    url: str
+    session_id: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> BillingSessionUrlResult:
+        return cls(
+            url=str(data.get("url", "")),
+            session_id=data.get("session_id"),
+        )

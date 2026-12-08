@@ -16,6 +16,7 @@ from .models import (
     AuditLogRecord,
     BalanceSummary,
     BillingPlansResult,
+    BillingSessionUrlResult,
     BrowserStartResult,
     BudgetRule,
     CancelRaceResult,
@@ -33,6 +34,7 @@ from .models import (
     NetworkPolicyObservationResult,
     NetworkPolicyResult,
     NodeInfo,
+    OAuthGrantView,
     OrgSummaryView,
     PendingApproval,
     PreviewTokenResult,
@@ -42,6 +44,7 @@ from .models import (
     ReadFileResult,
     ReceiptJwks,
     ResolveApprovalResult,
+    RevokeOAuthGrantResult,
     RunOutputResult,
     RunStatus,
     Sandbox,
@@ -1673,4 +1676,202 @@ class Ring0Client:
         """GET /api/v1/integrations/github-actions/jobs/{job_id}."""
         return dict(
             self._request("GET", f"/integrations/github-actions/jobs/{_quote(job_id)}") or {}
+        )
+
+    # ------------------------------------------------------------------
+    # Account, Billing Checkout/Portal, Prompt, Environments, OAuth & GitHub App
+    # ------------------------------------------------------------------
+
+    def get_me(self) -> dict[str, Any]:
+        """GET /api/v1/auth/me."""
+        return dict(self._request("GET", "/auth/me") or {})
+
+    def create_billing_checkout(
+        self,
+        *,
+        plan: str | None = None,
+        topup_usd: float | None = None,
+        success_url: str | None = None,
+        cancel_url: str | None = None,
+    ) -> BillingSessionUrlResult:
+        """POST /api/v1/billing/checkout."""
+        payload: dict[str, Any] = {}
+        if plan is not None:
+            payload["plan"] = plan
+        if topup_usd is not None:
+            payload["topup_usd"] = float(topup_usd)
+        if success_url is not None:
+            payload["success_url"] = success_url
+        if cancel_url is not None:
+            payload["cancel_url"] = cancel_url
+        data = self._request("POST", "/billing/checkout", body=payload)
+        return BillingSessionUrlResult.from_dict(data or {})
+
+    def create_billing_portal(
+        self,
+        *,
+        return_url: str | None = None,
+    ) -> BillingSessionUrlResult:
+        """POST /api/v1/billing/portal."""
+        payload: dict[str, Any] = {}
+        if return_url is not None:
+            payload["return_url"] = return_url
+        data = self._request("POST", "/billing/portal", body=payload)
+        return BillingSessionUrlResult.from_dict(data or {})
+
+    def prompt_sandbox(
+        self,
+        sandbox_id: str,
+        prompt: str,
+        *,
+        agent: str | None = None,
+        thread_id: str | None = None,
+        model: str | None = None,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout_secs: int | None = None,
+    ) -> str:
+        """POST /api/v1/sandboxes/{id}/prompt (returns raw SSE response text)."""
+        payload: dict[str, Any] = {"prompt": prompt}
+        if agent is not None:
+            payload["agent"] = agent
+        if thread_id is not None:
+            payload["thread_id"] = thread_id
+        if model is not None:
+            payload["model"] = model
+        if cwd is not None:
+            payload["cwd"] = cwd
+        if env is not None:
+            payload["env"] = dict(env)
+        if timeout_secs is not None:
+            payload["timeout_secs"] = int(timeout_secs)
+        eff_timeout = (
+            max(self.timeout, float(timeout_secs + 15))
+            if timeout_secs is not None and timeout_secs > 0
+            else self.timeout
+        )
+        raw: bytes = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/prompt",
+            body=payload,
+            headers={"Accept": "text/event-stream"},
+            raw_bytes=True,
+            timeout=eff_timeout,
+        )
+        return raw.decode("utf-8", errors="replace")
+
+    def create_environment(
+        self,
+        name: str,
+        *,
+        repos: list[str] | None = None,
+        env_vars: Mapping[str, str] | None = None,
+        secret_files: list[Mapping[str, Any]] | None = None,
+        setup_script: str | None = None,
+        safe_for_third_parties: bool | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        default_vlan_id: str | None = None,
+    ) -> EnvironmentView:
+        """POST /api/v1/environments."""
+        payload: dict[str, Any] = {"name": name}
+        if repos is not None:
+            payload["repos"] = list(repos)
+        if env_vars is not None:
+            payload["env_vars"] = dict(env_vars)
+        if secret_files is not None:
+            payload["secret_files"] = [dict(sf) for sf in secret_files]
+        if setup_script is not None:
+            payload["setup_script"] = setup_script
+        if safe_for_third_parties is not None:
+            payload["safe_for_third_parties"] = bool(safe_for_third_parties)
+        if network_policy is not None:
+            payload["network_policy"] = (
+                network_policy.to_dict()
+                if isinstance(network_policy, NetworkPolicy)
+                else dict(network_policy)
+            )
+        if default_vlan_id is not None:
+            payload["default_vlan_id"] = default_vlan_id
+        data = self._request("POST", "/environments", body=payload)
+        return EnvironmentView.from_dict(data)
+
+    def list_oauth_grants(self) -> list[OAuthGrantView]:
+        """GET /api/v1/oauth/grants."""
+        data = self._request("GET", "/oauth/grants")
+        items = data.get("grants", []) if isinstance(data, Mapping) else (data or [])
+        return [OAuthGrantView.from_dict(item) for item in items]
+
+    def revoke_oauth_grant(self, grant_id: str) -> RevokeOAuthGrantResult:
+        """DELETE /api/v1/oauth/grants/{id}."""
+        data = self._request("DELETE", f"/oauth/grants/{_quote(grant_id)}")
+        if isinstance(data, Mapping):
+            return RevokeOAuthGrantResult.from_dict(data)
+        return RevokeOAuthGrantResult(revoked=True, id=grant_id)
+
+    def get_github_app_status(self) -> dict[str, Any]:
+        """GET /api/v1/integrations/github-app/status."""
+        return dict(self._request("GET", "/integrations/github-app/status") or {})
+
+    def list_github_app_installation_repos(
+        self,
+        installation_id: int,
+        *,
+        install_state: str | None = None,
+        code: str | None = None,
+    ) -> dict[str, Any]:
+        """GET /api/v1/integrations/github-app/installations/{installation_id}/repos."""
+        return dict(
+            self._request(
+                "GET",
+                f"/integrations/github-app/installations/{int(installation_id)}/repos",
+                query={"install_state": install_state, "code": code},
+            )
+            or {}
+        )
+
+    def link_github_app_installation(
+        self,
+        installation_id: int,
+        *,
+        install_state: str | None = None,
+        code: str | None = None,
+        link_token: str | None = None,
+        name: str | None = None,
+        default_size: str | None = None,
+        required_labels: list[str] | None = None,
+        selected_repos: list[str] | None = None,
+        cache_snapshot_id: str | None = None,
+        enable_nested_kvm: bool | None = None,
+        runner_group_id: int | None = None,
+        runner_version: str | None = None,
+        auto_terminate_on_complete: bool | None = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/integrations/github-app/installations/link."""
+        payload: dict[str, Any] = {"installation_id": int(installation_id)}
+        if install_state is not None:
+            payload["install_state"] = install_state
+        if code is not None:
+            payload["code"] = code
+        if link_token is not None:
+            payload["link_token"] = link_token
+        if name is not None:
+            payload["name"] = name
+        if default_size is not None:
+            payload["default_size"] = default_size
+        if required_labels is not None:
+            payload["required_labels"] = list(required_labels)
+        if selected_repos is not None:
+            payload["selected_repos"] = list(selected_repos)
+        if cache_snapshot_id is not None:
+            payload["cache_snapshot_id"] = cache_snapshot_id
+        if enable_nested_kvm is not None:
+            payload["enable_nested_kvm"] = bool(enable_nested_kvm)
+        if runner_group_id is not None:
+            payload["runner_group_id"] = int(runner_group_id)
+        if runner_version is not None:
+            payload["runner_version"] = runner_version
+        if auto_terminate_on_complete is not None:
+            payload["auto_terminate_on_complete"] = bool(auto_terminate_on_complete)
+        return dict(
+            self._request("POST", "/integrations/github-app/installations/link", body=payload) or {}
         )

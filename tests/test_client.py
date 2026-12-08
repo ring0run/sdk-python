@@ -1560,6 +1560,115 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(bal.max_stored_sandboxes, 50)
         self.assertEqual(bal.stored_sandboxes, 2)
 
+    def test_oauth_billing_prompt_github_app_and_canonical_parity(self) -> None:
+        from pathlib import Path
+        import re
+        from unittest.mock import patch
+
+        recorded: list[tuple[str, str]] = []
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            auth: bool = True,
+            raw_bytes: bool = False,
+            expect_empty: bool = False,
+            timeout: float | None = None,
+        ) -> Any:
+            recorded.append((method, path))
+            if path == "/sandboxes/sbx-1/prompt":
+                return b'event: done\ndata: {"ok":true}\n\n'
+            if path == "/auth/me":
+                return {"authenticated": True, "auth_kind": "api_key"}
+            if path == "/billing/checkout":
+                return {"url": "https://checkout.stripe.com/s_1", "session_id": "cs_1"}
+            if path == "/billing/portal":
+                return {"url": "https://billing.stripe.com/p_1"}
+            if path == "/environments":
+                return {"name": "ci-env"}
+            if path == "/oauth/grants":
+                return {
+                    "grants": [
+                        {
+                            "id": "og-1",
+                            "client_id": "r0_cid_1",
+                            "client_name": "Claude Desktop",
+                            "user_email": "dev@ring0.run",
+                            "org_id": "org-1",
+                            "scopes": ["sandboxes:read"],
+                            "resource": "https://api.ring0.run/mcp",
+                            "created_at_unix": 1700000000,
+                        }
+                    ]
+                }
+            if path == "/oauth/grants/og-1":
+                return {"revoked": True, "id": "og-1", "client_name": "Claude Desktop"}
+            if path == "/integrations/github-app/status":
+                return {"configured": True, "installations": []}
+            if path == "/integrations/github-app/installations/42/repos":
+                return {"installation_id": 42, "repositories": []}
+            if path == "/integrations/github-app/installations/link":
+                return {"id": "gha-1", "name": "App Link"}
+            return {}
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            self.assertTrue(self.client.get_me()["authenticated"])
+            self.assertEqual(
+                self.client.create_billing_checkout(plan="pro").url,
+                "https://checkout.stripe.com/s_1",
+            )
+            self.assertEqual(
+                self.client.create_billing_portal(return_url="https://ring0.run/console").url,
+                "https://billing.stripe.com/p_1",
+            )
+            self.assertIn("event: done", self.client.prompt_sandbox("sbx-1", "hi", agent="echo"))
+            self.assertEqual(self.client.create_environment("ci-env").name, "ci-env")
+            grants = self.client.list_oauth_grants()
+            self.assertEqual(len(grants), 1)
+            self.assertEqual(grants[0].client_name, "Claude Desktop")
+            self.assertTrue(self.client.revoke_oauth_grant("og-1").revoked)
+            self.assertTrue(self.client.get_github_app_status()["configured"])
+            self.assertEqual(self.client.list_github_app_installation_repos(42)["installation_id"], 42)
+            self.assertEqual(self.client.link_github_app_installation(42)["id"], "gha-1")
+
+        self.assertIn(("GET", "/oauth/grants"), recorded)
+        self.assertIn(("DELETE", "/oauth/grants/og-1"), recorded)
+        self.assertIn(("POST", "/sandboxes/sbx-1/prompt"), recorded)
+
+        # Automated monorepo parity gate against contracts/mcp/tools.json
+        pkg_root = Path(__file__).resolve().parent.parent
+        catalog_path = pkg_root.parent.parent / "contracts" / "mcp" / "tools.json"
+        if catalog_path.exists():
+            client_src = (pkg_root / "ring0_sdk" / "client.py").read_text("utf-8")
+            catalog = json.loads(catalog_path.read_text("utf-8"))
+
+            def normalize(raw: str) -> str:
+                clean = re.sub(r"\{[^}]+\}", "{}", raw).split("?")[0]
+                if clean.startswith("/api/v1") or clean.startswith("/.well-known"):
+                    return clean
+                return "/api/v1" + (clean if clean.startswith("/") else "/" + clean)
+
+            py_ops = {
+                (m, normalize(p))
+                for m, p in re.findall(
+                    r'self\._request\w*\(\s*"([A-Z]+)"\s*,\s*f?"([^"]+)"', client_src
+                )
+            }
+            missing = []
+            for tool in catalog["tools"]:
+                op = (tool["http"]["method"], normalize(tool["http"]["path"]))
+                if op not in py_ops:
+                    missing.append(f"{tool['name']} ({op[0]} {op[1]})")
+            self.assertEqual(
+                missing,
+                [],
+                f"Python SDK is missing canonical API operations: {', '.join(missing)}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
