@@ -144,7 +144,7 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                             "id": "free",
                             "name": "Free",
                             "monthly_price_usd": 0.0,
-                            "included_credits_usd": 2.0,
+                            "included_credits_usd": 5.0,
                             "credits_recurring": False,
                             "max_concurrent_sandboxes": 3,
                             "max_stored_sandboxes": 5,
@@ -158,8 +158,13 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                             "max_volumes": 1,
                             "max_volume_size_gib": 10,
                             "max_volume_total_gib": 10,
-                            "max_race_branches": 2,
-                            "max_stack_services": 3,
+                            "max_rewind_checkpoints": 4,
+                            "max_forensic_storage_mib": 10240,
+                            "max_debug_artifacts": 2,
+                            "max_debug_artifact_ttl_hours": 24,
+                            "max_vcr_cassettes": 25,
+                            "max_vcr_storage_mib": 250,
+                            "max_sleeping_storage_mib": 25600,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
                             "shared_slack_support": False,
@@ -429,11 +434,18 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "plan_tier": "indie",
-                    "max_concurrent_sandboxes": 15,
+                    "max_concurrent_sandboxes": 16,
                     "max_stored_sandboxes": 50,
+                    "max_active_vcpus": 16,
+                    "max_active_ram_mib": 32768,
                     "active_vcpus": 1,
                     "active_ram_mib": 2048,
                     "stored_sandboxes": 2,
+                    "forensic_storage_mib": 64,
+                    "vcr_storage_mib": 12,
+                    "sleeping_storage_mib": 512,
+                    "active_debug_artifacts": 1,
+                    "vcr_cassettes_count": 3,
                     "starting_credits_usd": 20.0,
                     "spent_usd": 0.009,
                     "settled_spent_usd": 0.009,
@@ -1180,7 +1192,7 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                             "id": "free",
                             "name": "Free",
                             "monthly_price_usd": 0.0,
-                            "included_credits_usd": 2.0,
+                            "included_credits_usd": 5.0,
                             "credits_recurring": False,
                             "max_concurrent_sandboxes": 3,
                             "max_stored_sandboxes": 5,
@@ -1194,8 +1206,13 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                             "max_volumes": 1,
                             "max_volume_size_gib": 10,
                             "max_volume_total_gib": 10,
-                            "max_race_branches": 2,
-                            "max_stack_services": 3,
+                            "max_rewind_checkpoints": 4,
+                            "max_forensic_storage_mib": 10240,
+                            "max_debug_artifacts": 2,
+                            "max_debug_artifact_ttl_hours": 24,
+                            "max_vcr_cassettes": 25,
+                            "max_vcr_storage_mib": 250,
+                            "max_sleeping_storage_mib": 25600,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
                             "shared_slack_support": False,
@@ -1212,11 +1229,18 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "plan_tier": "indie",
-                    "max_concurrent_sandboxes": 15,
+                    "max_concurrent_sandboxes": 16,
                     "max_stored_sandboxes": 50,
+                    "max_active_vcpus": 16,
+                    "max_active_ram_mib": 32768,
                     "active_vcpus": 1,
                     "active_ram_mib": 2048,
                     "stored_sandboxes": 2,
+                    "forensic_storage_mib": 64,
+                    "vcr_storage_mib": 12,
+                    "sleeping_storage_mib": 512,
+                    "active_debug_artifacts": 1,
+                    "vcr_cassettes_count": 3,
                     "starting_credits_usd": 20.0,
                     "spent_usd": 0.0,
                     "settled_spent_usd": 0.0,
@@ -1567,16 +1591,23 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(self.client.get_gha_job_detail("job-1")["status"], "completed")
         plans = self.client.get_billing_plans()
         self.assertEqual(plans.current_plan, "free")
-        self.assertEqual(plans.plans[0].included_credits_usd, 2.0)
+        self.assertEqual(plans.plans[0].included_credits_usd, 5.0)
         self.assertEqual(plans.plans[0].max_stored_sandboxes, 5)
         self.assertEqual(plans.plans[0].max_active_vcpus, 4)
         self.assertEqual(plans.plans[0].max_volume_total_gib, 10)
+        self.assertEqual(plans.plans[0].max_forensic_storage_mib, 10240)
+        self.assertEqual(plans.plans[0].max_debug_artifacts, 2)
+        self.assertEqual(plans.plans[0].max_vcr_cassettes, 25)
+        self.assertEqual(plans.plans[0].max_sleeping_storage_mib, 25600)
         self.assertFalse(plans.plans[0].shared_slack_support)
         bal = self.client.get_balance()
         self.assertEqual(bal.plan_tier, "indie")
-        self.assertEqual(bal.max_concurrent_sandboxes, 15)
+        self.assertEqual(bal.max_concurrent_sandboxes, 16)
+        self.assertEqual(bal.max_active_vcpus, 16)
         self.assertEqual(bal.max_stored_sandboxes, 50)
         self.assertEqual(bal.stored_sandboxes, 2)
+        self.assertEqual(bal.forensic_storage_mib, 64)
+        self.assertEqual(bal.vcr_cassettes_count, 3)
 
     def test_oauth_billing_prompt_github_app_and_canonical_parity(self) -> None:
         from pathlib import Path

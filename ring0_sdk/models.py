@@ -1175,8 +1175,13 @@ class PlanView:
     max_volumes: int = 0
     max_volume_size_gib: int = 0
     max_volume_total_gib: int = 0
-    max_race_branches: int = 0
-    max_stack_services: int = 0
+    max_rewind_checkpoints: int = 0
+    max_forensic_storage_mib: int = 0
+    max_debug_artifacts: int = 0
+    max_debug_artifact_ttl_hours: int = 0
+    max_vcr_cassettes: int = 0
+    max_vcr_storage_mib: int = 0
+    max_sleeping_storage_mib: int = 0
     audit_retention_days: int = 0
     idle_cleanup_days: int | None = None
     shared_slack_support: bool = False
@@ -1204,8 +1209,13 @@ class PlanView:
             max_volumes=int(data.get("max_volumes", 0)),
             max_volume_size_gib=int(data.get("max_volume_size_gib", 0)),
             max_volume_total_gib=int(data.get("max_volume_total_gib", 0)),
-            max_race_branches=int(data.get("max_race_branches", 0)),
-            max_stack_services=int(data.get("max_stack_services", 0)),
+            max_rewind_checkpoints=int(data.get("max_rewind_checkpoints", 0)),
+            max_forensic_storage_mib=int(data.get("max_forensic_storage_mib", 0)),
+            max_debug_artifacts=int(data.get("max_debug_artifacts", 0)),
+            max_debug_artifact_ttl_hours=int(data.get("max_debug_artifact_ttl_hours", 0)),
+            max_vcr_cassettes=int(data.get("max_vcr_cassettes", 0)),
+            max_vcr_storage_mib=int(data.get("max_vcr_storage_mib", 0)),
+            max_sleeping_storage_mib=int(data.get("max_sleeping_storage_mib", 0)),
             audit_retention_days=int(data.get("audit_retention_days", 0)),
             idle_cleanup_days=int(raw_cleanup) if raw_cleanup is not None else None,
             shared_slack_support=bool(data.get("shared_slack_support", False)),
@@ -1250,6 +1260,11 @@ class BalanceSummary:
     active_vcpus: int = 0
     active_ram_mib: int = 0
     stored_sandboxes: int = 0
+    forensic_storage_mib: int = 0
+    vcr_storage_mib: int = 0
+    sleeping_storage_mib: int = 0
+    active_debug_artifacts: int = 0
+    vcr_cassettes_count: int = 0
     allow_xlarge: bool | None = None
     granted_credits_usd: float = 0.0
     total_credits_usd: float = 0.0
@@ -1285,6 +1300,11 @@ class BalanceSummary:
             active_vcpus=int(data.get("active_vcpus") or 0),
             active_ram_mib=int(data.get("active_ram_mib") or 0),
             stored_sandboxes=int(data.get("stored_sandboxes") or 0),
+            forensic_storage_mib=int(data.get("forensic_storage_mib") or 0),
+            vcr_storage_mib=int(data.get("vcr_storage_mib") or 0),
+            sleeping_storage_mib=int(data.get("sleeping_storage_mib") or 0),
+            active_debug_artifacts=int(data.get("active_debug_artifacts") or 0),
+            vcr_cassettes_count=int(data.get("vcr_cassettes_count") or 0),
             allow_xlarge=bool(raw_allow_xl) if raw_allow_xl is not None else None,
             granted_credits_usd=float(data.get("granted_credits_usd", 0.0)),
             total_credits_usd=float(data.get("total_credits_usd", 0.0)),
@@ -1905,6 +1925,13 @@ class SignedExecutionReceipt:
         raw = self.receipt.get("debug_artifact")
         if isinstance(raw, Mapping):
             return ReceiptDebugArtifact.from_dict(raw)
+        return None
+
+    @property
+    def debug_artifact_refused_reason(self) -> str | None:
+        raw = self.receipt.get("debug_artifact_refused_reason")
+        if isinstance(raw, str) and raw.strip():
+            return raw
         return None
 
     @classmethod
