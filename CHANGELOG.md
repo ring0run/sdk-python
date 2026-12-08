@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (2026-12-08)
+
+
+### Features
+
+* **mcp,oauth,parity:** host OAuth 2.1 + Bearer MCP server at /mcp and enforce 100% 125-tool parity across API, OpenAPI, SDKs, local MCP, and docs (0eb4850)
+* **sdk-ts,sdk-python:** codify API/SDK/UI parity rule and bring SDKs to full API parity (1883382)
+
 ## 0.4.0 (2026-12-06)
 
 
