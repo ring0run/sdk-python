@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 (2026-12-08)
+
+
+### Features
+
+* **billing,security:** 100% compute-backed pricing pools and 30 DeepSec Fable 5.2 patches (b56ef30)
+
 ## 0.6.0 (2026-12-08)
 
 
