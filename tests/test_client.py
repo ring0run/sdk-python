@@ -32,18 +32,27 @@ from ring0_sdk import (  # noqa: E402
     CredentialRule,
     DebugArtifact,
     DebugForkResult,
+    DisconnectVlanTailscaleResult,
+    DlpStatus,
     DoomLoopGuard,
     DoomLoopStatus,
     DsseEnvelope,
     EgressCassetteDetail,
     EgressCassetteSummary,
+    EgressDlpPolicy,
     EgressVcrPolicy,
+    EvalRunRecord,
+    EvalTaskInput,
     ExecResult,
     FlushVcrResult,
     FreezeDebugResult,
+    GetTemplateResult,
     GitPushRule,
     ListCheckpointsResult,
+    ListTemplatesResult,
+    LlmModelUsage,
     NetworkPolicy,
+    OfficialTemplateView,
     PostgresProxyRule,
     ReceiptDebugArtifact,
     ReceiptEgressTraceEntry,
@@ -53,9 +62,13 @@ from ring0_sdk import (  # noqa: E402
     Ring0Error,
     SandboxCheckpoint,
     ScreenshotResult,
+    SlackApprovalsResult,
     StackServiceSpec,
+    TemplateRecord,
+    TestSlackApprovalsResult,
     VcrEntry,
     VcrStatus,
+    VlanTailscaleResult,
     VolumeMountSpec,
 )
 
@@ -164,6 +177,8 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                             "max_debug_artifact_ttl_hours": 24,
                             "max_vcr_cassettes": 25,
                             "max_vcr_storage_mib": 250,
+                            "max_custom_templates": 2,
+                            "max_custom_warm_pool_vms": 0,
                             "max_sleeping_storage_mib": 25600,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
@@ -1212,6 +1227,8 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                             "max_debug_artifact_ttl_hours": 24,
                             "max_vcr_cassettes": 25,
                             "max_vcr_storage_mib": 250,
+                            "max_custom_templates": 2,
+                            "max_custom_warm_pool_vms": 0,
                             "max_sleeping_storage_mib": 25600,
                             "audit_retention_days": 7,
                             "idle_cleanup_days": 14,
@@ -1714,8 +1731,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                139,
-                f"expected 139 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                157,
+                f"expected 157 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -2169,6 +2186,592 @@ class TestApiParity(unittest.TestCase):
             ("POST", "/sandboxes/sbx-w12/vcr/flush"),
         ]:
             self.assertIn(expected, visited)
+
+    def test_wave3_templates_slack_evals_tailscale_dlp_and_enhanced_schemas(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+        sample_template = {
+            "id": "tpl-0123456789ab",
+            "org_id": "org_default",
+            "slug": "my-python-agent",
+            "name": "My Python Agent",
+            "description": "Python 3.13 + pytest",
+            "base_image": "ubuntu-24.04",
+            "dockerfile": "FROM ubuntu-24.04\nRUN pip3 install pytest",
+            "setup_script": "",
+            "env_vars": {"APP_ENV": "eval"},
+            "latest_version": 1,
+            "latest_snapshot_id": "snap-tpl-1",
+            "r2_sandbox_id": "bld-01",
+            "r2_snapshot_name": "snap-tpl-1",
+            "build_status": "ready",
+            "build_log": "installed pytest",
+            "build_error": None,
+            "warm_pool_size": 1,
+            "warm_pool_tier": "small",
+            "versions": [
+                {
+                    "version": 1,
+                    "snapshot_id": "snap-tpl-1",
+                    "delta_mib": 64,
+                    "created_at": "2026-04-01T00:00:00Z",
+                }
+            ],
+            "created_at": "2026-04-01T00:00:00Z",
+            "updated_at": "2026-04-01T00:00:00Z",
+        }
+        sample_official = {
+            "id": "official-ubuntu-24.04",
+            "slug": "ubuntu-24.04",
+            "name": "Ubuntu 24.04 LTS",
+            "description": "Default golden image",
+            "base_image": "ubuntu-24.04",
+            "official": True,
+            "is_default": True,
+            "default_size": "default",
+            "tags": ["default", "ubuntu"],
+        }
+        sample_slack = {
+            "integration": {
+                "configured": True,
+                "enabled": True,
+                "channel_id": "C0123456789",
+                "workspace_name": "Ring0 Ops",
+                "bot_token_preview": "xoxb-***1234",
+                "signing_secret_preview": "abcd***wxyz",
+                "last_notified_at": "2026-04-01T00:05:00Z",
+                "last_error": None,
+                "created_at": "2026-04-01T00:00:00Z",
+                "updated_at": "2026-04-01T00:05:00Z",
+            },
+            "interact_url": "https://api.ring0.run/api/v1/integrations/slack-approvals/interact",
+        }
+        sample_eval = {
+            "id": "eval-0123456789ab",
+            "org_id": "org_default",
+            "name": "swe-smoke",
+            "status": "completed",
+            "config": {
+                "size": "small",
+                "region": "us-east",
+                "template": "my-python-agent@v1",
+                "volumes": [{"volume": "vol-dlp-1", "mount_path": "/data", "read_only": True}],
+                "cassette_id": "cas-01",
+                "vcr_on_miss": "fail",
+                "max_llm_spend_usd": 2.5,
+                "max_concurrency": 4,
+                "timeout_secs": 300,
+                "freeze_on_failure": True,
+            },
+            "tasks": [
+                {
+                    "id": "task-1",
+                    "name": "unit-check",
+                    "command": "pytest -q",
+                    "grade_command": "test -f passed.txt",
+                    "status": "passed",
+                    "sandbox_id": "sbx-eval-01",
+                    "exit_code": 0,
+                    "grade_exit_code": 0,
+                    "duration_ms": 1450,
+                    "stdout_tail": "1 passed\n",
+                    "stderr_tail": "",
+                    "compute_cost_usd": 0.0002,
+                    "llm_spend_usd": 0.041,
+                    "receipt_id": "rcpt-eval-1",
+                    "started_at": "2026-04-01T00:00:01Z",
+                    "finished_at": "2026-04-01T00:00:02Z",
+                }
+            ],
+            "summary": {
+                "total_tasks": 1,
+                "completed_tasks": 1,
+                "passed_tasks": 1,
+                "failed_tasks": 0,
+                "cancelled_tasks": 0,
+                "pass_rate": 1.0,
+                "total_compute_cost_usd": 0.0002,
+                "total_llm_spend_usd": 0.041,
+                "total_duration_ms": 1450,
+            },
+            "created_at": "2026-04-01T00:00:00Z",
+            "updated_at": "2026-04-01T00:00:02Z",
+            "finished_at": "2026-04-01T00:00:02Z",
+        }
+        sample_ts = {
+            "vlan_id": "vlan-1",
+            "vlan_slug": "prod-mesh",
+            "vlan_cidr": "10.200.1.0/24",
+            "vni": 10001,
+            "configured": True,
+            "config": {
+                "enabled": True,
+                "hostname": "ring0-prod-mesh",
+                "auth_key_preview": "tskey-***9999",
+                "advertise_vlan_routes": True,
+                "accept_tailnet_routes": True,
+                "allowed_tailnet_cidrs": ["100.64.0.0/10"],
+                "node_id": "ny2-epyc-01",
+                "updated_at": "2026-04-01T00:00:00Z",
+            },
+            "status": {
+                "vlan_id": "vlan-1",
+                "state": "connected",
+                "tailscale_ip": "100.64.12.34",
+                "hostname": "ring0-prod-mesh",
+                "advertise_vlan_routes": True,
+                "accept_tailnet_routes": True,
+                "allowed_tailnet_cidrs": ["100.64.0.0/10"],
+                "advertised_routes": ["10.200.1.0/24"],
+                "peer_count": 3,
+                "tailscaled_available": True,
+            },
+            "failed_sync_sandbox_ids": [],
+        }
+        sample_vol = {
+            "id": "vol-dlp-1",
+            "org_id": "org_default",
+            "name": "Customer Exports",
+            "slug": "customer-exports",
+            "node_id": "ny2-epyc-01",
+            "region": "us-east",
+            "size_gib": 20,
+            "latest_revision": "v1",
+            "revisions": [{"revision": "v1", "created_at": "2026-04-01T00:00:00Z"}],
+            "tainted": True,
+            "dlp_action": "block",
+            "dlp_detect_pii": True,
+            "dlp_exempt_domains": ["api.internal.example"],
+            "dlp_canary_count": 1,
+            "dlp_shingle_count": 128,
+            "created_at": "2026-04-01T00:00:00Z",
+            "updated_at": "2026-04-01T00:01:00Z",
+        }
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            auth: bool = True,
+            timeout: float | None = None,
+            expect_empty: bool = False,
+        ) -> Any:
+            calls.append({"method": method, "path": path, "body": body, "query": query})
+            if method == "POST" and path == "/sandboxes":
+                return {
+                    "id": "sbx-w3-1",
+                    "name": (body or {}).get("name", "sbx-w3-1"),
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "created_at": "2026-04-01T00:00:00Z",
+                }
+            if method == "POST" and path == "/sandboxes/sbx-w3-1/race":
+                return {
+                    "race": {
+                        "id": "race-w3-1",
+                        "org_id": "org_default",
+                        "source_sandbox_id": "sbx-w3-1",
+                        "status": "running",
+                        "budget_group_id": "bg-w3-1",
+                        "max_llm_spend_usd": (body or {}).get("max_llm_spend_usd"),
+                        "branch_ids": ["sbx-b1", "sbx-b2"],
+                    },
+                    "branches": [],
+                    "total_compute_cost_usd": 0.0,
+                }
+            if method == "DELETE" and path == "/races/race-w3-1":
+                if (query or {}).get("purge") == "true":
+                    return {
+                        "race": {
+                            "id": "race-w3-1",
+                            "org_id": "org_default",
+                            "source_sandbox_id": "sbx-w3-1",
+                            "status": "cancelled",
+                            "budget_group_id": "bg-w3-1",
+                            "branch_ids": ["sbx-b1", "sbx-b2"],
+                        },
+                        "race_id": "race-w3-1",
+                        "deleted": True,
+                        "purged": True,
+                        "reaped_sandbox_ids": ["sbx-b1", "sbx-b2"],
+                        "failed_reap_sandbox_ids": [],
+                    }
+                return {
+                    "deleted": True,
+                    "race_id": "race-w3-1",
+                    "previous_status": "promoted",
+                }
+            if method == "GET" and path == "/sandboxes/sbx-w3-1/network-policy/observations":
+                return {
+                    "sandbox_id": "sbx-w3-1",
+                    "outbound": "allow",
+                    "auto_locked": False,
+                    "allow_domains": ["api.anthropic.com"],
+                    "observed_domains": [],
+                    "blocked_domains": [],
+                    "suggested_wildcards": [],
+                    "doom_loop_status": {
+                        "enabled": True,
+                        "triggered": False,
+                        "estimated_spend_usd": 0.42,
+                        "group_estimated_spend_usd": 1.25,
+                        "total_input_tokens": 12000,
+                        "total_output_tokens": 3000,
+                        "total_cache_read_tokens": 4500,
+                        "consecutive_error_count": 0,
+                        "stalled_turns": 0,
+                        "turn_seq": 3,
+                        "action": "hibernate",
+                        "by_model": [
+                            {
+                                "model": "claude-sonnet-4-6",
+                                "turns": 3,
+                                "input_tokens": 12000,
+                                "output_tokens": 3000,
+                                "cache_read_tokens": 4500,
+                                "estimated_spend_usd": 0.42,
+                            }
+                        ],
+                    },
+                    "dlp_status": {
+                        "enabled": True,
+                        "indexed_shingles": 128,
+                        "canary_count": 1,
+                        "tier1_blocks": 1,
+                        "tier2_blocks": 0,
+                        "approval_holds": 2,
+                        "last_blocked_reason": "canary_match",
+                        "last_blocked_unix": 1700000200,
+                    },
+                }
+            if method == "GET" and path == "/receipts/rcpt-w3-1":
+                return {
+                    "id": "rcpt-w3-1",
+                    "org_id": "org_default",
+                    "sandbox_id": "sbx-w3-1",
+                    "trigger": "stop",
+                    "key_id": "r0-ed25519-abc123",
+                    "payload_sha256": "deadbeef",
+                    "issued_at": "2026-04-01T00:00:00Z",
+                    "envelope": {"payloadType": "application/vnd.ring0.execution-receipt+json;v=1", "payload": "", "signatures": []},
+                    "receipt": {
+                        "llm_spend_usd": 0.42,
+                        "llm_input_tokens": 12000,
+                        "llm_output_tokens": 3000,
+                        "llm_cache_read_tokens": 4500,
+                    },
+                }
+            if method == "GET" and path == "/stacks/stk-mh-1":
+                return {
+                    "stack": {
+                        "id": "stk-mh-1",
+                        "org_id": "org_default",
+                        "name": "distributed-stack",
+                        "vlan_id": "vlan-1",
+                        "node_id": "ny2-epyc-01",
+                        "members": [
+                            {"service_name": "api", "sandbox_id": "sbx-a", "node_id": "ny2-epyc-01"},
+                            {"service_name": "db", "sandbox_id": "sbx-b", "node_id": "ny2-epyc-02"},
+                        ],
+                    },
+                    "node_ids": ["ny2-epyc-01", "ny2-epyc-02"],
+                    "multi_host": True,
+                    "members": [
+                        {"service_name": "api", "internal_hostname": "api.internal", "sandbox_id": "sbx-a", "node_id": "ny2-epyc-01"},
+                        {"service_name": "db", "internal_hostname": "db.internal", "sandbox_id": "sbx-b", "node_id": "ny2-epyc-02"},
+                    ],
+                }
+            if method == "POST" and path == "/volumes":
+                return sample_vol
+            if method == "PATCH" and path == "/volumes/vol-dlp-1":
+                return {**sample_vol, "dlp_action": (body or {}).get("dlp_action", "block")}
+            if method == "GET" and path == "/vlans/vlan-1/tailscale":
+                return sample_ts
+            if method == "PUT" and path == "/vlans/vlan-1/tailscale":
+                return sample_ts
+            if method == "DELETE" and path == "/vlans/vlan-1/tailscale":
+                return {
+                    "disconnected": True,
+                    "vlan_id": "vlan-1",
+                    "vlan_slug": "prod-mesh",
+                    "status": {**sample_ts["status"], "state": "disconnected"},
+                    "failed_sync_sandbox_ids": [],
+                }
+            if method == "GET" and path == "/templates":
+                return {"templates": [sample_template], "official_templates": [sample_official]}
+            if method == "POST" and path == "/templates":
+                return {"template": sample_template}
+            if method == "GET" and path == "/templates/my-python-agent":
+                return {"template": sample_template, "official": False}
+            if method == "GET" and path == "/templates/ubuntu-24.04":
+                return {"template": sample_official, "official": True}
+            if method == "PATCH" and path == "/templates/tpl-0123456789ab":
+                return {"template": {**sample_template, "warm_pool_size": (body or {}).get("warm_pool_size", 2)}}
+            if method == "POST" and path == "/templates/tpl-0123456789ab/build":
+                return {"template": {**sample_template, "latest_version": 2}}
+            if method == "DELETE" and path == "/templates/tpl-0123456789ab":
+                return {"deleted": True, "template_id": "tpl-0123456789ab", "slug": "my-python-agent"}
+            if method == "GET" and path == "/integrations/slack-approvals":
+                return sample_slack
+            if method == "PUT" and path == "/integrations/slack-approvals":
+                return sample_slack
+            if method == "POST" and path == "/integrations/slack-approvals/test":
+                return {"ok": True, "channel_id": "C0123456789"}
+            if method == "DELETE" and path == "/integrations/slack-approvals":
+                return {"deleted": True}
+            if method == "GET" and path == "/evals":
+                return {"evals": [sample_eval]}
+            if method == "POST" and path == "/evals":
+                return {"eval": sample_eval}
+            if method == "GET" and path == "/evals/eval-0123456789ab":
+                return {"eval": sample_eval}
+            if method == "DELETE" and path == "/evals/eval-0123456789ab":
+                return {"deleted": True, "eval_id": "eval-0123456789ab"}
+            raise AssertionError(f"unexpected {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            # Enhanced create_sandbox, start_race, cancel_race, observations, receipt, stack
+            self.client.create_sandbox(
+                name="w3-worker",
+                template="my-python-agent@v1",
+                max_llm_spend_usd=5.0,
+                network_policy=NetworkPolicy(
+                    outbound="allow",
+                    dlp=EgressDlpPolicy(enabled=True, action="block", detect_pii=True),
+                ),
+            )
+            self.assertEqual(calls[-1]["body"]["template"], "my-python-agent@v1")
+            self.assertEqual(calls[-1]["body"]["max_llm_spend_usd"], 5.0)
+            self.assertEqual(calls[-1]["body"]["network_policy"]["dlp"]["action"], "block")
+
+            race_view = self.client.start_race("sbx-w3-1", count=2, max_llm_spend_usd=10.0)
+            self.assertAlmostEqual(race_view.race.max_llm_spend_usd or 0.0, 10.0)
+
+            purged = self.client.cancel_race("race-w3-1", purge=True)
+            self.assertTrue(purged.purged)
+            self.assertTrue(purged.deleted)
+            self.assertEqual(calls[-1]["query"], {"purge": "true"})
+
+            deleted_fin = self.client.cancel_race("race-w3-1")
+            self.assertIsNone(deleted_fin.race)
+            self.assertTrue(deleted_fin.deleted)
+            self.assertEqual(deleted_fin.previous_status, "promoted")
+
+            obs = self.client.get_network_policy_observations("sbx-w3-1")
+            self.assertIsInstance(obs.doom_loop_status, DoomLoopStatus)
+            assert obs.doom_loop_status is not None
+            self.assertAlmostEqual(obs.doom_loop_status.group_estimated_spend_usd, 1.25)
+            self.assertEqual(obs.doom_loop_status.total_cache_read_tokens, 4500)
+            self.assertIsInstance(obs.doom_loop_status.by_model[0], LlmModelUsage)
+            self.assertEqual(obs.doom_loop_status.by_model[0].model, "claude-sonnet-4-6")
+            self.assertIsInstance(obs.dlp_status, DlpStatus)
+            assert obs.dlp_status is not None
+            self.assertTrue(obs.dlp_status.enabled)
+            self.assertEqual(obs.dlp_status.approval_holds, 2)
+
+            rcpt = self.client.get_receipt("rcpt-w3-1")
+            self.assertAlmostEqual(rcpt.llm_spend_usd or 0.0, 0.42)
+            self.assertEqual(rcpt.llm_input_tokens, 12000)
+            self.assertEqual(rcpt.llm_output_tokens, 3000)
+            self.assertEqual(rcpt.llm_cache_read_tokens, 4500)
+
+            mh_stack = self.client.get_stack("stk-mh-1")
+            self.assertEqual(mh_stack.node_ids, ["ny2-epyc-01", "ny2-epyc-02"])
+            self.assertTrue(mh_stack.multi_host)
+            self.assertEqual(mh_stack.members[1].node_id, "ny2-epyc-02")
+
+            # Volumes + DLP
+            vol = self.client.create_volume(
+                name="Customer Exports",
+                size_gib=20,
+                tainted=True,
+                dlp_action="block",
+                dlp_detect_pii=True,
+                dlp_exempt_domains=["api.internal.example"],
+                dlp_canaries=["CANARY-SECRET-123"],
+            )
+            self.assertTrue(vol.tainted)
+            self.assertEqual(vol.dlp_canary_count, 1)
+
+            vol_upd = self.client.update_volume("vol-dlp-1", dlp_action="approval_hold", reindex=True)
+            self.assertEqual(vol_upd.dlp_action, "approval_hold")
+            self.assertTrue(calls[-1]["body"]["reindex"])
+
+            # VLAN Tailscale
+            ts_get = self.client.get_vlan_tailscale("vlan-1")
+            self.assertIsInstance(ts_get, VlanTailscaleResult)
+            assert ts_get.status is not None
+            self.assertEqual(ts_get.status.tailscale_ip, "100.64.12.34")
+
+            ts_put = self.client.configure_vlan_tailscale(
+                "vlan-1",
+                auth_key="tskey-auth-example-123456",
+                hostname="ring0-prod-mesh",
+                advertise_vlan_routes=True,
+                accept_tailnet_routes=True,
+                allowed_tailnet_cidrs=["100.64.0.0/10"],
+            )
+            self.assertTrue(ts_put.configured)
+
+            ts_del = self.client.disconnect_vlan_tailscale("vlan-1")
+            self.assertIsInstance(ts_del, DisconnectVlanTailscaleResult)
+            self.assertTrue(ts_del.disconnected)
+
+            # Templates
+            tpl_list = self.client.list_templates()
+            self.assertIsInstance(tpl_list, ListTemplatesResult)
+            self.assertEqual(len(tpl_list.templates), 1)
+            self.assertEqual(len(tpl_list.official_templates), 1)
+
+            tpl_created = self.client.create_template(
+                name="My Python Agent",
+                dockerfile="FROM ubuntu-24.04\nRUN pip3 install pytest",
+                warm_pool_size=1,
+                warm_pool_tier="small",
+                build=True,
+            )
+            self.assertIsInstance(tpl_created, TemplateRecord)
+            self.assertEqual(tpl_created.id, "tpl-0123456789ab")
+
+            tpl_got = self.client.get_template("my-python-agent")
+            self.assertIsInstance(tpl_got, GetTemplateResult)
+            self.assertFalse(tpl_got.official)
+            self.assertIsInstance(tpl_got.template, TemplateRecord)
+
+            tpl_off = self.client.get_template("ubuntu-24.04")
+            self.assertTrue(tpl_off.official)
+            self.assertIsInstance(tpl_off.template, OfficialTemplateView)
+
+            tpl_upd = self.client.update_template("tpl-0123456789ab", warm_pool_size=2)
+            self.assertEqual(tpl_upd.warm_pool_size, 2)
+
+            tpl_built = self.client.build_template("tpl-0123456789ab", build_async=False)
+            self.assertEqual(tpl_built.latest_version, 2)
+
+            tpl_del = self.client.delete_template("tpl-0123456789ab")
+            self.assertTrue(tpl_del["deleted"])
+
+            # Slack Approvals
+            slack_get = self.client.get_slack_approvals()
+            self.assertIsInstance(slack_get, SlackApprovalsResult)
+            self.assertTrue(slack_get.integration.enabled)
+
+            slack_put = self.client.configure_slack_approvals(
+                enabled=True,
+                channel_id="C0123456789",
+                workspace_name="Ring0 Ops",
+                bot_token="xoxb-test-token-1234",
+                signing_secret="secret-signing-key-1234",
+            )
+            self.assertTrue(slack_put.interact_url.endswith("/integrations/slack-approvals/interact"))
+
+            slack_test = self.client.test_slack_approvals()
+            self.assertIsInstance(slack_test, TestSlackApprovalsResult)
+            self.assertTrue(slack_test.ok)
+
+            slack_del = self.client.delete_slack_approvals()
+            self.assertTrue(slack_del["deleted"])
+
+            # Batch Evals
+            ev_created = self.client.create_eval(
+                name="swe-smoke",
+                template="my-python-agent@v1",
+                max_concurrency=4,
+                max_llm_spend_usd=2.5,
+                freeze_on_failure=True,
+                tasks=[EvalTaskInput(id="task-1", command="pytest -q", grade_command="test -f passed.txt")],
+            )
+            self.assertIsInstance(ev_created, EvalRunRecord)
+            self.assertEqual(ev_created.summary.pass_rate, 1.0)
+
+            ev_list = self.client.list_evals()
+            self.assertEqual(len(ev_list), 1)
+
+            ev_got = self.client.get_eval("eval-0123456789ab")
+            self.assertEqual(ev_got.tasks[0].receipt_id, "rcpt-eval-1")
+
+            ev_del = self.client.delete_eval("eval-0123456789ab")
+            self.assertTrue(ev_del["deleted"])
+
+        visited = {(c["method"], c["path"]) for c in calls}
+        for expected in [
+            ("GET", "/evals"),
+            ("POST", "/evals"),
+            ("GET", "/evals/eval-0123456789ab"),
+            ("DELETE", "/evals/eval-0123456789ab"),
+            ("GET", "/integrations/slack-approvals"),
+            ("PUT", "/integrations/slack-approvals"),
+            ("DELETE", "/integrations/slack-approvals"),
+            ("POST", "/integrations/slack-approvals/test"),
+            ("GET", "/templates"),
+            ("POST", "/templates"),
+            ("GET", "/templates/my-python-agent"),
+            ("PATCH", "/templates/tpl-0123456789ab"),
+            ("DELETE", "/templates/tpl-0123456789ab"),
+            ("POST", "/templates/tpl-0123456789ab/build"),
+            ("GET", "/vlans/vlan-1/tailscale"),
+            ("PUT", "/vlans/vlan-1/tailscale"),
+            ("DELETE", "/vlans/vlan-1/tailscale"),
+            ("PATCH", "/volumes/vol-dlp-1"),
+        ]:
+            self.assertIn(expected, visited)
+
+    def test_rejects_path_traversal_and_invalid_path_segments(self) -> None:
+        from ring0_sdk.client import _validate_path_segment
+
+        for valid in ["sbx-123", "ubuntu-24.04", "PROD_API_KEY", "my-template@v2"]:
+            self.assertEqual(_validate_path_segment(valid, "id"), valid)
+
+        bad_segments = [
+            "",
+            "   ",
+            ".",
+            "..",
+            " .. ",
+            "../secrets/PROD",
+            "sbx/evil",
+            "sbx\\evil",
+            "sbx\x00id",
+            "sbx\nid",
+            "sbx?foo=1",
+            "sbx#frag",
+            "%2e%2e",
+            "sbx%2fevil",
+            "sbx%2Fevil",
+            "sbx%5cevil",
+            "sbx%00evil",
+        ]
+
+        with mock.patch.object(self.client, "_request") as mock_req:
+            for bad in bad_segments:
+                with self.assertRaises(Ring0Error) as ctx:
+                    _validate_path_segment(bad, "sandbox_id")
+                self.assertEqual(ctx.exception.code, "invalid_argument")
+
+                with self.assertRaises(Ring0Error) as ctx:
+                    self.client.get_sandbox(bad)
+                self.assertEqual(ctx.exception.code, "invalid_argument")
+
+                with self.assertRaises(Ring0Error) as ctx:
+                    self.client.delete_secret(bad)
+                self.assertEqual(ctx.exception.code, "invalid_argument")
+
+                with self.assertRaises(Ring0Error) as ctx:
+                    self.client.resolve_approval("sbx-1", bad, approved=True)
+                self.assertEqual(ctx.exception.code, "invalid_argument")
+
+                with self.assertRaises(Ring0Error) as ctx:
+                    self.client.preview_url(bad, 8080)
+                self.assertEqual(ctx.exception.code, "invalid_argument")
+
+            mock_req.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import base64
 import http.client
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,21 +29,29 @@ from .models import (
     DesktopRecordResult,
     DesktopStartResult,
     DesktopStopResult,
+    DisconnectVlanTailscaleResult,
+    DlpStatus,
     DsseEnvelope,
     EgressCassetteDetail,
     EgressCassetteSummary,
+    EgressDlpPolicy,
     EnvironmentView,
+    EvalRunRecord,
+    EvalTaskInput,
     ExecResult,
     FlushVcrResult,
     FreezeDebugResult,
+    GetTemplateResult,
     HealthStatus,
     HibernateResult,
     ListCheckpointsResult,
+    ListTemplatesResult,
     NetworkPolicy,
     NetworkPolicyObservationResult,
     NetworkPolicyResult,
     NodeInfo,
     OAuthGrantView,
+    OfficialTemplateView,
     OrgSummaryView,
     PendingApproval,
     PreviewTokenResult,
@@ -63,13 +72,17 @@ from .models import (
     ScreenshotResult,
     SecretView,
     SignedExecutionReceipt,
+    SlackApprovalsResult,
     Snapshot,
     SshKeyView,
     StackServiceSpec,
     StackView,
     StopResult,
+    TemplateRecord,
+    TestSlackApprovalsResult,
     VcrEntry,
     VerifyReceiptResult,
+    VlanTailscaleResult,
     VlanView,
     VolumeMountSpec,
     VolumeView,
@@ -107,17 +120,50 @@ class Ring0Error(Exception):
 
 def _normalize_api_base(url: str) -> str:
     clean = (url or DEFAULT_API_URL).strip().rstrip("/")
+    if not clean:
+        clean = DEFAULT_API_URL
     if clean.endswith("/api/v1"):
         clean = clean[: -len("/api/v1")]
     return clean
 
 
 def _normalize_edge_base(url: str) -> str:
-    return (url or DEFAULT_EDGE_URL).strip().rstrip("/")
+    clean = (url or DEFAULT_EDGE_URL).strip().rstrip("/")
+    return clean or DEFAULT_EDGE_URL
 
 
-def _quote(segment: str) -> str:
-    return urllib.parse.quote(segment, safe="")
+_ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
+
+
+def _validate_path_segment(segment: str, name: str = "path segment") -> str:
+    """Validate a single URL path segment (ID or slug) before percent-encoding."""
+    if not isinstance(segment, str):
+        raise Ring0Error(f"Invalid {name}: expected string", code="invalid_argument")
+    trimmed = segment.strip()
+    if not trimmed:
+        raise Ring0Error(f"Invalid {name}: must not be empty", code="invalid_argument")
+    if segment in (".", "..") or trimmed in (".", ".."):
+        raise Ring0Error(
+            f"Invalid {name}: path traversal segments '.' and '..' are not allowed",
+            code="invalid_argument",
+        )
+    if (
+        "/" in segment
+        or "\\" in segment
+        or "?" in segment
+        or "#" in segment
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in segment)
+        or _ENCODED_TRAVERSAL_RE.search(segment)
+    ):
+        raise Ring0Error(
+            f"Invalid {name}: contains disallowed path separator, control, or encoded traversal characters",
+            code="invalid_argument",
+        )
+    return segment
+
+
+def _quote(segment: str, name: str = "path segment") -> str:
+    return urllib.parse.quote(_validate_path_segment(segment, name), safe="")
 
 
 def _policy_to_dict(policy: NetworkPolicy | Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -146,14 +192,13 @@ class Ring0Client:
 
     def preview_url(self, sandbox_id: str, port: int, subpath: str = "") -> str:
         """Build the Wake-on-HTTP/WebSocket preview URL for a sandbox port."""
-        if not sandbox_id:
-            raise Ring0Error("sandbox_id is required", code="invalid_argument")
-        if not isinstance(port, int) or port < 1 or port > 65535:
+        safe_sandbox_id = _quote(sandbox_id, "sandbox_id")
+        if not isinstance(port, int) or isinstance(port, bool) or port < 1 or port > 65535:
             raise Ring0Error(f"invalid port: {port}", code="invalid_argument")
         suffix = ""
         if subpath:
             suffix = subpath if subpath.startswith("/") else f"/{subpath}"
-        return f"{self.edge_url}/s/{_quote(sandbox_id)}/{port}{suffix}"
+        return f"{self.edge_url}/s/{safe_sandbox_id}/{port}{suffix}"
 
     def _request(
         self,
@@ -309,6 +354,7 @@ class Ring0Client:
         region: str | None = None,
         nested_kvm: bool | None = None,
         from_snapshot: str | None = None,
+        template: str | None = None,
         environment: str | None = None,
         third_party: bool | None = None,
         idle_hibernate_secs: int | None = None,
@@ -319,6 +365,7 @@ class Ring0Client:
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        max_llm_spend_usd: float | None = None,
         vlan: str | None = None,
         volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
         rewind_buffer_size: int | None = None,
@@ -337,6 +384,8 @@ class Ring0Client:
             payload["nested_kvm"] = nested_kvm
         if from_snapshot is not None:
             payload["from_snapshot"] = from_snapshot
+        if template is not None:
+            payload["template"] = template
         if environment is not None:
             payload["environment"] = environment
         if third_party is not None:
@@ -358,6 +407,8 @@ class Ring0Client:
         pol = _policy_to_dict(network_policy)
         if pol is not None:
             payload["network_policy"] = pol
+        if max_llm_spend_usd is not None:
+            payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
         if vlan is not None:
             payload["vlan"] = vlan
         if volumes is not None:
@@ -1329,6 +1380,41 @@ class Ring0Client:
         """DELETE /api/v1/vlans/{id}."""
         return dict(self._request("DELETE", f"/vlans/{_quote(id_or_slug)}") or {})
 
+    def get_vlan_tailscale(self, id_or_slug: str) -> VlanTailscaleResult:
+        """GET /api/v1/vlans/{id}/tailscale."""
+        data = self._request("GET", f"/vlans/{_quote(id_or_slug)}/tailscale")
+        return VlanTailscaleResult.from_dict(data or {})
+
+    def configure_vlan_tailscale(
+        self,
+        id_or_slug: str,
+        *,
+        auth_key: str | None = None,
+        hostname: str | None = None,
+        advertise_vlan_routes: bool | None = None,
+        accept_tailnet_routes: bool | None = None,
+        allowed_tailnet_cidrs: list[str] | None = None,
+    ) -> VlanTailscaleResult:
+        """PUT /api/v1/vlans/{id}/tailscale."""
+        payload: dict[str, Any] = {}
+        if auth_key is not None:
+            payload["auth_key"] = auth_key
+        if hostname is not None:
+            payload["hostname"] = hostname
+        if advertise_vlan_routes is not None:
+            payload["advertise_vlan_routes"] = bool(advertise_vlan_routes)
+        if accept_tailnet_routes is not None:
+            payload["accept_tailnet_routes"] = bool(accept_tailnet_routes)
+        if allowed_tailnet_cidrs is not None:
+            payload["allowed_tailnet_cidrs"] = list(allowed_tailnet_cidrs)
+        data = self._request("PUT", f"/vlans/{_quote(id_or_slug)}/tailscale", body=payload)
+        return VlanTailscaleResult.from_dict(data or {})
+
+    def disconnect_vlan_tailscale(self, id_or_slug: str) -> DisconnectVlanTailscaleResult:
+        """DELETE /api/v1/vlans/{id}/tailscale."""
+        data = self._request("DELETE", f"/vlans/{_quote(id_or_slug)}/tailscale")
+        return DisconnectVlanTailscaleResult.from_dict(data or {})
+
     def attach_sandbox_vlan(self, sandbox_id: str, vlan: str) -> Sandbox:
         """POST /api/v1/sandboxes/{id}/vlan."""
         data = self._request(
@@ -1417,6 +1503,7 @@ class Ring0Client:
         mode: str | None = None,
         labels: list[str] | None = None,
         max_compute_cost_usd: float | None = None,
+        max_llm_spend_usd: float | None = None,
         budgets: list[BudgetRule | Mapping[str, Any]] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         from_checkpoint_id: str | None = None,
@@ -1431,6 +1518,8 @@ class Ring0Client:
             payload["labels"] = list(labels)
         if max_compute_cost_usd is not None:
             payload["max_compute_cost_usd"] = float(max_compute_cost_usd)
+        if max_llm_spend_usd is not None:
+            payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
         if budgets is not None:
             payload["budgets"] = [
                 b.to_dict() if isinstance(b, BudgetRule) else dict(b) for b in budgets
@@ -1487,14 +1576,25 @@ class Ring0Client:
         data = self._request("POST", f"/races/{_quote(race_id)}/promote", body=payload)
         return PromoteRaceResult.from_dict(data)
 
-    def cancel_race(self, race_id: str, *, keep_branches: bool = False) -> CancelRaceResult:
+    def cancel_race(
+        self,
+        race_id: str,
+        *,
+        keep_branches: bool = False,
+        purge: bool = False,
+    ) -> CancelRaceResult:
         """DELETE /api/v1/races/{race_id}."""
+        query: dict[str, str] = {}
+        if keep_branches:
+            query["keep_branches"] = "true"
+        if purge:
+            query["purge"] = "true"
         data = self._request(
             "DELETE",
             f"/races/{_quote(race_id)}",
-            query={"keep_branches": "true"} if keep_branches else None,
+            query=query or None,
         )
-        return CancelRaceResult.from_dict(data)
+        return CancelRaceResult.from_dict(data or {})
 
     # ------------------------------------------------------------------
     # Forkable Multi-VM Stacks
@@ -1598,6 +1698,11 @@ class Ring0Client:
         name: str,
         size_gib: int | None = None,
         region: str | None = None,
+        tainted: bool | None = None,
+        dlp_action: str | None = None,
+        dlp_detect_pii: bool | None = None,
+        dlp_exempt_domains: list[str] | None = None,
+        dlp_canaries: list[str] | None = None,
     ) -> VolumeView:
         """POST /api/v1/volumes."""
         payload: dict[str, Any] = {"name": name}
@@ -1605,7 +1710,45 @@ class Ring0Client:
             payload["size_gib"] = int(size_gib)
         if region is not None:
             payload["region"] = region
+        if tainted is not None:
+            payload["tainted"] = bool(tainted)
+        if dlp_action is not None:
+            payload["dlp_action"] = dlp_action
+        if dlp_detect_pii is not None:
+            payload["dlp_detect_pii"] = bool(dlp_detect_pii)
+        if dlp_exempt_domains is not None:
+            payload["dlp_exempt_domains"] = list(dlp_exempt_domains)
+        if dlp_canaries is not None:
+            payload["dlp_canaries"] = list(dlp_canaries)
         data = self._request("POST", "/volumes", body=payload)
+        return VolumeView.from_dict(data)
+
+    def update_volume(
+        self,
+        id_or_slug: str,
+        *,
+        tainted: bool | None = None,
+        dlp_action: str | None = None,
+        dlp_detect_pii: bool | None = None,
+        dlp_exempt_domains: list[str] | None = None,
+        dlp_canaries: list[str] | None = None,
+        reindex: bool | None = None,
+    ) -> VolumeView:
+        """PATCH /api/v1/volumes/{id}."""
+        payload: dict[str, Any] = {}
+        if tainted is not None:
+            payload["tainted"] = bool(tainted)
+        if dlp_action is not None:
+            payload["dlp_action"] = dlp_action
+        if dlp_detect_pii is not None:
+            payload["dlp_detect_pii"] = bool(dlp_detect_pii)
+        if dlp_exempt_domains is not None:
+            payload["dlp_exempt_domains"] = list(dlp_exempt_domains)
+        if dlp_canaries is not None:
+            payload["dlp_canaries"] = list(dlp_canaries)
+        if reindex is not None:
+            payload["reindex"] = bool(reindex)
+        data = self._request("PATCH", f"/volumes/{_quote(id_or_slug)}", body=payload)
         return VolumeView.from_dict(data)
 
     def snapshot_volume(
@@ -2099,3 +2242,226 @@ class Ring0Client:
         """POST /api/v1/sandboxes/{id}/vcr/flush."""
         data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/vcr/flush")
         return FlushVcrResult.from_dict(data or {"sandbox_id": sandbox_id, "cassette_id": ""})
+
+    # ------------------------------------------------------------------
+    # Custom Templates & Per-Org Warm Pools
+    # ------------------------------------------------------------------
+
+    def list_templates(self) -> ListTemplatesResult:
+        """GET /api/v1/templates."""
+        data = self._request("GET", "/templates")
+        return ListTemplatesResult.from_dict(data or {})
+
+    def create_template(
+        self,
+        *,
+        name: str,
+        slug: str | None = None,
+        description: str | None = None,
+        base_image: str | None = None,
+        dockerfile: str | None = None,
+        setup_script: str | None = None,
+        env_vars: Mapping[str, str] | None = None,
+        warm_pool_size: int | None = None,
+        warm_pool_tier: str | None = None,
+        build: bool | None = None,
+        build_async: bool | None = None,
+    ) -> TemplateRecord:
+        """POST /api/v1/templates."""
+        payload: dict[str, Any] = {"name": name}
+        if slug is not None:
+            payload["slug"] = slug
+        if description is not None:
+            payload["description"] = description
+        if base_image is not None:
+            payload["base_image"] = base_image
+        if dockerfile is not None:
+            payload["dockerfile"] = dockerfile
+        if setup_script is not None:
+            payload["setup_script"] = setup_script
+        if env_vars is not None:
+            payload["env_vars"] = dict(env_vars)
+        if warm_pool_size is not None:
+            payload["warm_pool_size"] = int(warm_pool_size)
+        if warm_pool_tier is not None:
+            payload["warm_pool_tier"] = warm_pool_tier
+        if build is not None:
+            payload["build"] = bool(build)
+        if build_async is not None:
+            payload["build_async"] = bool(build_async)
+        data = self._request("POST", "/templates", body=payload, timeout=max(self.timeout, 240.0))
+        raw = data.get("template") if isinstance(data, Mapping) and "template" in data else data
+        return TemplateRecord.from_dict(raw or {})
+
+    def get_template(self, id_or_slug: str) -> GetTemplateResult:
+        """GET /api/v1/templates/{id}."""
+        data = self._request("GET", f"/templates/{_quote(id_or_slug)}")
+        return GetTemplateResult.from_dict(data or {})
+
+    def update_template(
+        self,
+        id_or_slug: str,
+        *,
+        description: str | None = None,
+        dockerfile: str | None = None,
+        setup_script: str | None = None,
+        env_vars: Mapping[str, str] | None = None,
+        warm_pool_size: int | None = None,
+        warm_pool_tier: str | None = None,
+    ) -> TemplateRecord:
+        """PATCH /api/v1/templates/{id}."""
+        payload: dict[str, Any] = {}
+        if description is not None:
+            payload["description"] = description
+        if dockerfile is not None:
+            payload["dockerfile"] = dockerfile
+        if setup_script is not None:
+            payload["setup_script"] = setup_script
+        if env_vars is not None:
+            payload["env_vars"] = dict(env_vars)
+        if warm_pool_size is not None:
+            payload["warm_pool_size"] = int(warm_pool_size)
+        if warm_pool_tier is not None:
+            payload["warm_pool_tier"] = warm_pool_tier
+        data = self._request("PATCH", f"/templates/{_quote(id_or_slug)}", body=payload)
+        raw = data.get("template") if isinstance(data, Mapping) and "template" in data else data
+        return TemplateRecord.from_dict(raw or {})
+
+    def delete_template(self, id_or_slug: str) -> dict[str, Any]:
+        """DELETE /api/v1/templates/{id}."""
+        return dict(self._request("DELETE", f"/templates/{_quote(id_or_slug)}") or {})
+
+    def build_template(
+        self,
+        id_or_slug: str,
+        *,
+        build_async: bool | None = None,
+    ) -> TemplateRecord:
+        """POST /api/v1/templates/{id}/build."""
+        payload: dict[str, Any] = {}
+        if build_async is not None:
+            payload["build_async"] = bool(build_async)
+        data = self._request(
+            "POST",
+            f"/templates/{_quote(id_or_slug)}/build",
+            body=payload,
+            timeout=max(self.timeout, 240.0),
+        )
+        raw = data.get("template") if isinstance(data, Mapping) and "template" in data else data
+        return TemplateRecord.from_dict(raw or {})
+
+    # ------------------------------------------------------------------
+    # One-Tap Slack Interactive Approvals
+    # ------------------------------------------------------------------
+
+    def get_slack_approvals(self) -> SlackApprovalsResult:
+        """GET /api/v1/integrations/slack-approvals."""
+        data = self._request("GET", "/integrations/slack-approvals")
+        return SlackApprovalsResult.from_dict(data or {})
+
+    def configure_slack_approvals(
+        self,
+        *,
+        enabled: bool | None = None,
+        channel_id: str | None = None,
+        workspace_name: str | None = None,
+        bot_token: str | None = None,
+        signing_secret: str | None = None,
+    ) -> SlackApprovalsResult:
+        """PUT /api/v1/integrations/slack-approvals."""
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if channel_id is not None:
+            payload["channel_id"] = channel_id
+        if workspace_name is not None:
+            payload["workspace_name"] = workspace_name
+        if bot_token is not None:
+            payload["bot_token"] = bot_token
+        if signing_secret is not None:
+            payload["signing_secret"] = signing_secret
+        data = self._request("PUT", "/integrations/slack-approvals", body=payload)
+        return SlackApprovalsResult.from_dict(data or {})
+
+    def delete_slack_approvals(self) -> dict[str, Any]:
+        """DELETE /api/v1/integrations/slack-approvals."""
+        return dict(self._request("DELETE", "/integrations/slack-approvals") or {})
+
+    def test_slack_approvals(self) -> TestSlackApprovalsResult:
+        """POST /api/v1/integrations/slack-approvals/test."""
+        data = self._request("POST", "/integrations/slack-approvals/test", body={})
+        return TestSlackApprovalsResult.from_dict(data or {})
+
+    # ------------------------------------------------------------------
+    # Batch Evals
+    # ------------------------------------------------------------------
+
+    def list_evals(self) -> list[EvalRunRecord]:
+        """GET /api/v1/evals."""
+        data = self._request("GET", "/evals")
+        items = data.get("evals", []) if isinstance(data, Mapping) else (data or [])
+        return [EvalRunRecord.from_dict(item) for item in items if isinstance(item, Mapping)]
+
+    def create_eval(
+        self,
+        *,
+        name: str,
+        tasks: list[EvalTaskInput | Mapping[str, Any]],
+        max_concurrency: int | None = None,
+        timeout_secs: int | None = None,
+        template: str | None = None,
+        from_snapshot: str | None = None,
+        size: str | None = None,
+        region: str | None = None,
+        volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
+        cassette_id: str | None = None,
+        vcr_on_miss: str | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        max_llm_spend_usd: float | None = None,
+        freeze_on_failure: bool | None = None,
+    ) -> EvalRunRecord:
+        """POST /api/v1/evals."""
+        payload: dict[str, Any] = {
+            "name": name,
+            "tasks": [t.to_dict() if isinstance(t, EvalTaskInput) else dict(t) for t in tasks],
+        }
+        if max_concurrency is not None:
+            payload["max_concurrency"] = int(max_concurrency)
+        if timeout_secs is not None:
+            payload["timeout_secs"] = int(timeout_secs)
+        if template is not None:
+            payload["template"] = template
+        if from_snapshot is not None:
+            payload["from_snapshot"] = from_snapshot
+        if size is not None:
+            payload["size"] = size
+        if region is not None:
+            payload["region"] = region
+        if volumes is not None:
+            payload["volumes"] = [
+                v.to_dict() if isinstance(v, VolumeMountSpec) else dict(v) for v in volumes
+            ]
+        if cassette_id is not None:
+            payload["cassette_id"] = cassette_id
+        if vcr_on_miss is not None:
+            payload["vcr_on_miss"] = vcr_on_miss
+        pol = _policy_to_dict(network_policy)
+        if pol is not None:
+            payload["network_policy"] = pol
+        if max_llm_spend_usd is not None:
+            payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
+        if freeze_on_failure is not None:
+            payload["freeze_on_failure"] = bool(freeze_on_failure)
+        data = self._request("POST", "/evals", body=payload)
+        raw = data.get("eval") if isinstance(data, Mapping) and "eval" in data else data
+        return EvalRunRecord.from_dict(raw or {})
+
+    def get_eval(self, eval_id: str) -> EvalRunRecord:
+        """GET /api/v1/evals/{eval_id}."""
+        data = self._request("GET", f"/evals/{_quote(eval_id)}")
+        raw = data.get("eval") if isinstance(data, Mapping) and "eval" in data else data
+        return EvalRunRecord.from_dict(raw or {})
+
+    def delete_eval(self, eval_id: str) -> dict[str, Any]:
+        """DELETE /api/v1/evals/{eval_id}."""
+        return dict(self._request("DELETE", f"/evals/{_quote(eval_id)}") or {})

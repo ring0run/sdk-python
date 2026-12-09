@@ -260,19 +260,43 @@ class DoomLoopGuard:
 
 
 @dataclass(slots=True)
+class LlmModelUsage:
+    model: str
+    turns: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    estimated_spend_usd: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> LlmModelUsage:
+        return cls(
+            model=str(data.get("model") or ""),
+            turns=int(data.get("turns", 0) or 0),
+            input_tokens=int(data.get("input_tokens", 0) or 0),
+            output_tokens=int(data.get("output_tokens", 0) or 0),
+            cache_read_tokens=int(data.get("cache_read_tokens", 0) or 0),
+            estimated_spend_usd=float(data.get("estimated_spend_usd", 0.0) or 0.0),
+        )
+
+
+@dataclass(slots=True)
 class DoomLoopStatus:
     enabled: bool = False
     triggered: bool = False
     triggered_reason: str | None = None
     triggered_at_unix: int | None = None
     estimated_spend_usd: float = 0.0
+    group_estimated_spend_usd: float = 0.0
     total_input_tokens: int = 0
     total_output_tokens: int = 0
+    total_cache_read_tokens: int = 0
     consecutive_error_count: int = 0
     stalled_turns: int = 0
     turn_seq: int = 0
     action: str = "hibernate"
     handled_at_unix: int | None = None
+    by_model: list[LlmModelUsage] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> DoomLoopStatus:
@@ -286,8 +310,10 @@ class DoomLoopStatus:
                 else None
             ),
             estimated_spend_usd=float(data.get("estimated_spend_usd", 0.0) or 0.0),
+            group_estimated_spend_usd=float(data.get("group_estimated_spend_usd", 0.0) or 0.0),
             total_input_tokens=int(data.get("total_input_tokens", 0) or 0),
             total_output_tokens=int(data.get("total_output_tokens", 0) or 0),
+            total_cache_read_tokens=int(data.get("total_cache_read_tokens", 0) or 0),
             consecutive_error_count=int(data.get("consecutive_error_count", 0) or 0),
             stalled_turns=int(data.get("stalled_turns", 0) or 0),
             turn_seq=int(data.get("turn_seq", 0) or 0),
@@ -297,6 +323,82 @@ class DoomLoopStatus:
                 if data.get("handled_at_unix") is not None
                 else None
             ),
+            by_model=[
+                LlmModelUsage.from_dict(m)
+                for m in (data.get("by_model") or [])
+                if isinstance(m, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class EgressDlpPolicy:
+    enabled: bool = False
+    action: str = "approval_hold"
+    approval_timeout_secs: int = 0
+    approval_hibernate_after_secs: int = 0
+    detect_pii: bool = True
+    canaries: list[str] = field(default_factory=list)
+    exempt_domains: list[str] = field(default_factory=list)
+    content_shingles: list[int] = field(default_factory=list)
+    source_volume_ids: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "enabled": bool(self.enabled),
+            "action": self.action,
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "detect_pii": bool(self.detect_pii),
+        }
+        if self.canaries:
+            out["canaries"] = list(self.canaries)
+        if self.exempt_domains:
+            out["exempt_domains"] = list(self.exempt_domains)
+        if self.content_shingles:
+            out["content_shingles"] = [int(s) for s in self.content_shingles]
+        if self.source_volume_ids:
+            out["source_volume_ids"] = list(self.source_volume_ids)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EgressDlpPolicy:
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            action=str(data.get("action") or "approval_hold"),
+            approval_timeout_secs=int(data.get("approval_timeout_secs", 0) or 0),
+            approval_hibernate_after_secs=int(data.get("approval_hibernate_after_secs", 0) or 0),
+            detect_pii=bool(data.get("detect_pii", True)),
+            canaries=list(data.get("canaries") or []),
+            exempt_domains=list(data.get("exempt_domains") or []),
+            content_shingles=[int(s) for s in (data.get("content_shingles") or [])],
+            source_volume_ids=list(data.get("source_volume_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class DlpStatus:
+    enabled: bool = False
+    indexed_shingles: int = 0
+    canary_count: int = 0
+    tier1_blocks: int = 0
+    tier2_blocks: int = 0
+    approval_holds: int = 0
+    last_blocked_reason: str | None = None
+    last_blocked_unix: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DlpStatus:
+        raw_ts = data.get("last_blocked_unix")
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            indexed_shingles=int(data.get("indexed_shingles", 0) or 0),
+            canary_count=int(data.get("canary_count", 0) or 0),
+            tier1_blocks=int(data.get("tier1_blocks", 0) or 0),
+            tier2_blocks=int(data.get("tier2_blocks", 0) or 0),
+            approval_holds=int(data.get("approval_holds", 0) or 0),
+            last_blocked_reason=data.get("last_blocked_reason"),
+            last_blocked_unix=int(raw_ts) if raw_ts is not None else None,
         )
 
 
@@ -433,6 +535,7 @@ class NetworkPolicy:
     observed_domains: list[str] = field(default_factory=list)
     doom_loop_guard: DoomLoopGuard | Mapping[str, Any] | None = None
     vcr: EgressVcrPolicy | Mapping[str, Any] | None = None
+    dlp: EgressDlpPolicy | Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -474,12 +577,19 @@ class NetworkPolicy:
                 if isinstance(self.vcr, EgressVcrPolicy)
                 else dict(self.vcr)
             )
+        if self.dlp is not None:
+            out["dlp"] = (
+                self.dlp.to_dict()
+                if isinstance(self.dlp, EgressDlpPolicy)
+                else dict(self.dlp)
+            )
         return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicy:
         raw_dl = data.get("doom_loop_guard")
         raw_vcr = data.get("vcr")
+        raw_dlp = data.get("dlp")
         return cls(
             outbound=str(data.get("outbound", "open")),
             inbound=str(data.get("inbound", "ring0-only")),
@@ -509,6 +619,7 @@ class NetworkPolicy:
             observed_domains=list(data.get("observed_domains") or []),
             doom_loop_guard=DoomLoopGuard.from_dict(raw_dl) if isinstance(raw_dl, Mapping) else None,
             vcr=EgressVcrPolicy.from_dict(raw_vcr) if isinstance(raw_vcr, Mapping) else None,
+            dlp=EgressDlpPolicy.from_dict(raw_dlp) if isinstance(raw_dlp, Mapping) else None,
         )
 
 
@@ -1181,6 +1292,8 @@ class PlanView:
     max_debug_artifact_ttl_hours: int = 0
     max_vcr_cassettes: int = 0
     max_vcr_storage_mib: int = 0
+    max_custom_templates: int = 0
+    max_custom_warm_pool_vms: int = 0
     max_sleeping_storage_mib: int = 0
     audit_retention_days: int = 0
     idle_cleanup_days: int | None = None
@@ -1215,6 +1328,8 @@ class PlanView:
             max_debug_artifact_ttl_hours=int(data.get("max_debug_artifact_ttl_hours", 0)),
             max_vcr_cassettes=int(data.get("max_vcr_cassettes", 0)),
             max_vcr_storage_mib=int(data.get("max_vcr_storage_mib", 0)),
+            max_custom_templates=int(data.get("max_custom_templates", 0)),
+            max_custom_warm_pool_vms=int(data.get("max_custom_warm_pool_vms", 0)),
             max_sleeping_storage_mib=int(data.get("max_sleeping_storage_mib", 0)),
             audit_retention_days=int(data.get("audit_retention_days", 0)),
             idle_cleanup_days=int(raw_cleanup) if raw_cleanup is not None else None,
@@ -1581,11 +1696,13 @@ class NetworkPolicyObservationResult:
     recent_egress_trace: list[ReceiptEgressTraceEntry] = field(default_factory=list)
     doom_loop_status: DoomLoopStatus | None = None
     vcr_status: VcrStatus | None = None
+    dlp_status: DlpStatus | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NetworkPolicyObservationResult:
         raw_dl = data.get("doom_loop_status")
         raw_vcr = data.get("vcr_status")
+        raw_dlp = data.get("dlp_status")
         return cls(
             sandbox_id=str(data.get("sandbox_id", "")),
             outbound=str(data.get("outbound", "")),
@@ -1619,6 +1736,7 @@ class NetworkPolicyObservationResult:
             ],
             doom_loop_status=DoomLoopStatus.from_dict(raw_dl) if isinstance(raw_dl, Mapping) else None,
             vcr_status=VcrStatus.from_dict(raw_vcr) if isinstance(raw_vcr, Mapping) else None,
+            dlp_status=DlpStatus.from_dict(raw_dlp) if isinstance(raw_dlp, Mapping) else None,
         )
 
 
@@ -1811,6 +1929,109 @@ class VlanMemberView:
 
 
 @dataclass(slots=True)
+class VlanTailscaleConfigView:
+    enabled: bool
+    hostname: str
+    auth_key_preview: str = ""
+    advertise_vlan_routes: bool = False
+    accept_tailnet_routes: bool = False
+    allowed_tailnet_cidrs: list[str] = field(default_factory=list)
+    node_id: str | None = None
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanTailscaleConfigView:
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            hostname=str(data.get("hostname") or ""),
+            auth_key_preview=str(data.get("auth_key_preview") or ""),
+            advertise_vlan_routes=bool(data.get("advertise_vlan_routes", False)),
+            accept_tailnet_routes=bool(data.get("accept_tailnet_routes", False)),
+            allowed_tailnet_cidrs=list(data.get("allowed_tailnet_cidrs") or []),
+            node_id=data.get("node_id"),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class VlanTailscaleStatus:
+    vlan_id: str
+    state: str
+    tailscale_ip: str | None = None
+    hostname: str | None = None
+    advertise_vlan_routes: bool = False
+    accept_tailnet_routes: bool = False
+    allowed_tailnet_cidrs: list[str] = field(default_factory=list)
+    advertised_routes: list[str] = field(default_factory=list)
+    peer_count: int = 0
+    last_error: str | None = None
+    tailscaled_available: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanTailscaleStatus:
+        return cls(
+            vlan_id=str(data.get("vlan_id") or ""),
+            state=str(data.get("state") or ""),
+            tailscale_ip=data.get("tailscale_ip"),
+            hostname=data.get("hostname"),
+            advertise_vlan_routes=bool(data.get("advertise_vlan_routes", False)),
+            accept_tailnet_routes=bool(data.get("accept_tailnet_routes", False)),
+            allowed_tailnet_cidrs=list(data.get("allowed_tailnet_cidrs") or []),
+            advertised_routes=list(data.get("advertised_routes") or []),
+            peer_count=int(data.get("peer_count", 0) or 0),
+            last_error=data.get("last_error"),
+            tailscaled_available=bool(data.get("tailscaled_available", False)),
+        )
+
+
+@dataclass(slots=True)
+class VlanTailscaleResult:
+    vlan_id: str
+    vlan_slug: str
+    vlan_cidr: str
+    vni: int = 0
+    configured: bool = False
+    config: VlanTailscaleConfigView | None = None
+    status: VlanTailscaleStatus | None = None
+    failed_sync_sandbox_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanTailscaleResult:
+        raw_cfg = data.get("config")
+        raw_st = data.get("status")
+        return cls(
+            vlan_id=str(data.get("vlan_id") or ""),
+            vlan_slug=str(data.get("vlan_slug") or ""),
+            vlan_cidr=str(data.get("vlan_cidr") or ""),
+            vni=int(data.get("vni", 0) or 0),
+            configured=bool(data.get("configured", False)),
+            config=VlanTailscaleConfigView.from_dict(raw_cfg) if isinstance(raw_cfg, Mapping) else None,
+            status=VlanTailscaleStatus.from_dict(raw_st) if isinstance(raw_st, Mapping) else None,
+            failed_sync_sandbox_ids=list(data.get("failed_sync_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class DisconnectVlanTailscaleResult:
+    disconnected: bool
+    vlan_id: str
+    vlan_slug: str = ""
+    status: VlanTailscaleStatus | None = None
+    failed_sync_sandbox_ids: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DisconnectVlanTailscaleResult:
+        raw_st = data.get("status")
+        return cls(
+            disconnected=bool(data.get("disconnected", True)),
+            vlan_id=str(data.get("vlan_id") or ""),
+            vlan_slug=str(data.get("vlan_slug") or ""),
+            status=VlanTailscaleStatus.from_dict(raw_st) if isinstance(raw_st, Mapping) else None,
+            failed_sync_sandbox_ids=list(data.get("failed_sync_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
 class VlanView:
     id: str
     org_id: str
@@ -1818,6 +2039,8 @@ class VlanView:
     name: str
     cidr: str
     is_default: bool
+    vni: int = 0
+    tailscale: VlanTailscaleConfigView | None = None
     member_count: int = 0
     running_count: int = 0
     members: list[VlanMemberView] = field(default_factory=list)
@@ -1826,13 +2049,18 @@ class VlanView:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> VlanView:
+        raw_ts = data.get("tailscale")
         return cls(
             id=str(data.get("id", "")),
             org_id=str(data.get("org_id", "")),
             slug=str(data.get("slug", "")),
             name=str(data.get("name", "")),
             cidr=str(data.get("cidr", "")),
+            vni=int(data.get("vni", 0) or 0),
             is_default=bool(data.get("is_default", False)),
+            tailscale=(
+                VlanTailscaleConfigView.from_dict(raw_ts) if isinstance(raw_ts, Mapping) else None
+            ),
             member_count=int(data.get("member_count", 0)),
             running_count=int(data.get("running_count", 0)),
             members=[VlanMemberView.from_dict(m) for m in (data.get("members") or [])],
@@ -1934,6 +2162,26 @@ class SignedExecutionReceipt:
             return raw
         return None
 
+    @property
+    def llm_spend_usd(self) -> float | None:
+        raw = self.receipt.get("llm_spend_usd")
+        return float(raw) if raw is not None else None
+
+    @property
+    def llm_input_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_input_tokens")
+        return int(raw) if raw is not None else None
+
+    @property
+    def llm_output_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_output_tokens")
+        return int(raw) if raw is not None else None
+
+    @property
+    def llm_cache_read_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_cache_read_tokens")
+        return int(raw) if raw is not None else None
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SignedExecutionReceipt:
         return cls(
@@ -1956,6 +2204,26 @@ class VerifyReceiptResult:
     payload_sha256: str
     receipt: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def llm_spend_usd(self) -> float | None:
+        raw = self.receipt.get("llm_spend_usd")
+        return float(raw) if raw is not None else None
+
+    @property
+    def llm_input_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_input_tokens")
+        return int(raw) if raw is not None else None
+
+    @property
+    def llm_output_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_output_tokens")
+        return int(raw) if raw is not None else None
+
+    @property
+    def llm_cache_read_tokens(self) -> int | None:
+        raw = self.receipt.get("llm_cache_read_tokens")
+        return int(raw) if raw is not None else None
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> VerifyReceiptResult:
         return cls(
@@ -1976,6 +2244,7 @@ class RaceRecord:
     branch_ids: list[str] = field(default_factory=list)
     name: str | None = None
     max_compute_cost_usd: float | None = None
+    max_llm_spend_usd: float | None = None
     winner_sandbox_id: str | None = None
     winner_receipt_id: str | None = None
     created_at: str = ""
@@ -1984,6 +2253,7 @@ class RaceRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RaceRecord:
         raw_cap = data.get("max_compute_cost_usd")
+        raw_llm_cap = data.get("max_llm_spend_usd")
         return cls(
             id=str(data.get("id", "")),
             org_id=str(data.get("org_id", "")),
@@ -1992,6 +2262,7 @@ class RaceRecord:
             status=str(data.get("status", "")),
             budget_group_id=str(data.get("budget_group_id", "")),
             max_compute_cost_usd=float(raw_cap) if raw_cap is not None else None,
+            max_llm_spend_usd=float(raw_llm_cap) if raw_llm_cap is not None else None,
             branch_ids=list(data.get("branch_ids") or []),
             winner_sandbox_id=data.get("winner_sandbox_id"),
             winner_receipt_id=data.get("winner_receipt_id"),
@@ -2083,14 +2354,25 @@ class PromoteRaceResult:
 
 @dataclass(slots=True)
 class CancelRaceResult:
-    race: RaceRecord
+    race: RaceRecord | None = None
+    race_id: str = ""
+    deleted: bool = False
+    purged: bool = False
+    previous_status: str | None = None
     reaped_sandbox_ids: list[str] = field(default_factory=list)
     failed_reap_sandbox_ids: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CancelRaceResult:
+        raw_race = data.get("race")
+        race = RaceRecord.from_dict(raw_race) if isinstance(raw_race, Mapping) else None
+        race_id = str(data.get("race_id") or (race.id if race is not None else ""))
         return cls(
-            race=RaceRecord.from_dict(data.get("race") or {}),
+            race=race,
+            race_id=race_id,
+            deleted=bool(data.get("deleted", False)),
+            purged=bool(data.get("purged", False)),
+            previous_status=data.get("previous_status"),
             reaped_sandbox_ids=list(data.get("reaped_sandbox_ids") or []),
             failed_reap_sandbox_ids=list(data.get("failed_reap_sandbox_ids") or []),
         )
@@ -2100,12 +2382,14 @@ class CancelRaceResult:
 class StackMemberRecord:
     service_name: str
     sandbox_id: str
+    node_id: str = ""
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> StackMemberRecord:
         return cls(
             service_name=str(data.get("service_name", "")),
             sandbox_id=str(data.get("sandbox_id", "")),
+            node_id=str(data.get("node_id") or ""),
         )
 
 
@@ -2141,6 +2425,7 @@ class StackMemberView:
     service_name: str
     internal_hostname: str
     sandbox_id: str
+    node_id: str = ""
     sandbox: Sandbox | None = None
 
     @classmethod
@@ -2150,6 +2435,7 @@ class StackMemberView:
             service_name=str(data.get("service_name", "")),
             internal_hostname=str(data.get("internal_hostname", "")),
             sandbox_id=str(data.get("sandbox_id", "")),
+            node_id=str(data.get("node_id") or ""),
             sandbox=Sandbox.from_dict(raw_sbx) if isinstance(raw_sbx, Mapping) else None,
         )
 
@@ -2158,6 +2444,8 @@ class StackMemberView:
 class StackView:
     stack: StackRecord
     members: list[StackMemberView] = field(default_factory=list)
+    node_ids: list[str] = field(default_factory=list)
+    multi_host: bool = False
     vlan: VlanView | None = None
     hibernated_sandbox_ids: list[str] = field(default_factory=list)
     woke_sandbox_ids: list[str] = field(default_factory=list)
@@ -2167,6 +2455,8 @@ class StackView:
         raw_vlan = data.get("vlan")
         return cls(
             stack=StackRecord.from_dict(data.get("stack") or {}),
+            node_ids=list(data.get("node_ids") or []),
+            multi_host=bool(data.get("multi_host", False)),
             vlan=VlanView.from_dict(raw_vlan) if isinstance(raw_vlan, Mapping) else None,
             members=[StackMemberView.from_dict(m) for m in (data.get("members") or [])],
             hibernated_sandbox_ids=list(data.get("hibernated_sandbox_ids") or []),
@@ -2183,6 +2473,7 @@ class StackServiceSpec:
     from_snapshot: str | None = None
     env: dict[str, str] | None = None
     network_policy: NetworkPolicy | Mapping[str, Any] | None = None
+    volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name}
@@ -2202,6 +2493,10 @@ class StackServiceSpec:
                 if isinstance(self.network_policy, NetworkPolicy)
                 else dict(self.network_policy)
             )
+        if self.volumes is not None:
+            out["volumes"] = [
+                v.to_dict() if isinstance(v, VolumeMountSpec) else dict(v) for v in self.volumes
+            ]
         return out
 
 
@@ -2231,6 +2526,12 @@ class VolumeView:
     size_gib: int
     latest_revision: str
     revisions: list[VolumeRevisionView] = field(default_factory=list)
+    tainted: bool = False
+    dlp_action: str = "approval_hold"
+    dlp_detect_pii: bool = True
+    dlp_exempt_domains: list[str] = field(default_factory=list)
+    dlp_canary_count: int = 0
+    dlp_shingle_count: int = 0
     attached_sandbox_ids: list[str] = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
@@ -2247,6 +2548,12 @@ class VolumeView:
             size_gib=int(data.get("size_gib", 0)),
             latest_revision=str(data.get("latest_revision", "")),
             revisions=[VolumeRevisionView.from_dict(r) for r in (data.get("revisions") or [])],
+            tainted=bool(data.get("tainted", False)),
+            dlp_action=str(data.get("dlp_action") or "approval_hold"),
+            dlp_detect_pii=bool(data.get("dlp_detect_pii", True)),
+            dlp_exempt_domains=list(data.get("dlp_exempt_domains") or []),
+            dlp_canary_count=int(data.get("dlp_canary_count", 0) or 0),
+            dlp_shingle_count=int(data.get("dlp_shingle_count", 0) or 0),
             attached_sandbox_ids=list(data.get("attached_sandbox_ids") or []),
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
@@ -2628,4 +2935,373 @@ class FlushVcrResult:
             cassette_id=str(data.get("cassette_id") or ""),
             flushed_entries=int(data.get("flushed_entries", 0) or 0),
             total_entries=int(data.get("total_entries", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
+class TemplateVersionRecord:
+    version: int
+    snapshot_id: str
+    r2_sandbox_id: str | None = None
+    r2_snapshot_name: str | None = None
+    delta_mib: int = 0
+    created_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TemplateVersionRecord:
+        return cls(
+            version=int(data.get("version", 0) or 0),
+            snapshot_id=str(data.get("snapshot_id") or ""),
+            r2_sandbox_id=data.get("r2_sandbox_id"),
+            r2_snapshot_name=data.get("r2_snapshot_name"),
+            delta_mib=int(data.get("delta_mib", 0) or 0),
+            created_at=str(data.get("created_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class TemplateRecord:
+    id: str
+    org_id: str
+    slug: str
+    name: str
+    description: str = ""
+    base_image: str = "ubuntu-24.04"
+    dockerfile: str = ""
+    setup_script: str = ""
+    env_vars: dict[str, str] = field(default_factory=dict)
+    latest_version: int = 0
+    latest_snapshot_id: str | None = None
+    r2_sandbox_id: str | None = None
+    r2_snapshot_name: str | None = None
+    build_status: str = "pending"
+    build_log: str = ""
+    build_error: str | None = None
+    warm_pool_size: int = 0
+    warm_pool_tier: str = "micro"
+    versions: list[TemplateVersionRecord] = field(default_factory=list)
+    created_at: str = ""
+    updated_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TemplateRecord:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            slug=str(data.get("slug") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            base_image=str(data.get("base_image") or "ubuntu-24.04"),
+            dockerfile=str(data.get("dockerfile") or ""),
+            setup_script=str(data.get("setup_script") or ""),
+            env_vars={str(k): str(v) for k, v in (data.get("env_vars") or {}).items()},
+            latest_version=int(data.get("latest_version", 0) or 0),
+            latest_snapshot_id=data.get("latest_snapshot_id"),
+            r2_sandbox_id=data.get("r2_sandbox_id"),
+            r2_snapshot_name=data.get("r2_snapshot_name"),
+            build_status=str(data.get("build_status") or "pending"),
+            build_log=str(data.get("build_log") or ""),
+            build_error=data.get("build_error"),
+            warm_pool_size=int(data.get("warm_pool_size", 0) or 0),
+            warm_pool_tier=str(data.get("warm_pool_tier") or "micro"),
+            versions=[
+                TemplateVersionRecord.from_dict(v)
+                for v in (data.get("versions") or [])
+                if isinstance(v, Mapping)
+            ],
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+        )
+
+
+@dataclass(slots=True)
+class OfficialTemplateView:
+    id: str
+    slug: str
+    name: str
+    description: str = ""
+    base_image: str = "ubuntu-24.04"
+    official: bool = True
+    is_default: bool = False
+    default_size: str = "default"
+    tags: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> OfficialTemplateView:
+        return cls(
+            id=str(data.get("id") or ""),
+            slug=str(data.get("slug") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            base_image=str(data.get("base_image") or "ubuntu-24.04"),
+            official=bool(data.get("official", True)),
+            is_default=bool(data.get("is_default", False)),
+            default_size=str(data.get("default_size") or "default"),
+            tags=list(data.get("tags") or []),
+        )
+
+
+@dataclass(slots=True)
+class ListTemplatesResult:
+    templates: list[TemplateRecord] = field(default_factory=list)
+    official_templates: list[OfficialTemplateView] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ListTemplatesResult:
+        return cls(
+            templates=[
+                TemplateRecord.from_dict(t)
+                for t in (data.get("templates") or [])
+                if isinstance(t, Mapping)
+            ],
+            official_templates=[
+                OfficialTemplateView.from_dict(t)
+                for t in (data.get("official_templates") or [])
+                if isinstance(t, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class GetTemplateResult:
+    template: TemplateRecord | OfficialTemplateView
+    official: bool = False
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GetTemplateResult:
+        official = bool(data.get("official", False))
+        raw = data.get("template") or {}
+        tpl: TemplateRecord | OfficialTemplateView = (
+            OfficialTemplateView.from_dict(raw) if official else TemplateRecord.from_dict(raw)
+        )
+        return cls(template=tpl, official=official)
+
+
+@dataclass(slots=True)
+class SlackApprovalIntegrationView:
+    configured: bool = False
+    enabled: bool = False
+    channel_id: str = ""
+    workspace_name: str = ""
+    bot_token_preview: str = ""
+    signing_secret_preview: str = ""
+    last_notified_at: str | None = None
+    last_error: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SlackApprovalIntegrationView:
+        return cls(
+            configured=bool(data.get("configured", False)),
+            enabled=bool(data.get("enabled", False)),
+            channel_id=str(data.get("channel_id") or ""),
+            workspace_name=str(data.get("workspace_name") or ""),
+            bot_token_preview=str(data.get("bot_token_preview") or ""),
+            signing_secret_preview=str(data.get("signing_secret_preview") or ""),
+            last_notified_at=data.get("last_notified_at"),
+            last_error=data.get("last_error"),
+            created_at=data.get("created_at"),
+            updated_at=data.get("updated_at"),
+        )
+
+
+@dataclass(slots=True)
+class SlackApprovalsResult:
+    integration: SlackApprovalIntegrationView
+    interact_url: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SlackApprovalsResult:
+        return cls(
+            integration=SlackApprovalIntegrationView.from_dict(data.get("integration") or {}),
+            interact_url=str(data.get("interact_url") or ""),
+        )
+
+
+@dataclass(slots=True)
+class TestSlackApprovalsResult:
+    ok: bool = False
+    channel_id: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TestSlackApprovalsResult:
+        return cls(
+            ok=bool(data.get("ok", False)),
+            channel_id=str(data.get("channel_id") or ""),
+        )
+
+
+@dataclass(slots=True)
+class EvalTaskInput:
+    command: str
+    id: str | None = None
+    name: str | None = None
+    grade_command: str | None = None
+    env: dict[str, str] | None = None
+    timeout_secs: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"command": self.command}
+        if self.id is not None:
+            out["id"] = self.id
+        if self.name is not None:
+            out["name"] = self.name
+        if self.grade_command is not None:
+            out["grade_command"] = self.grade_command
+        if self.env is not None:
+            out["env"] = dict(self.env)
+        if self.timeout_secs is not None:
+            out["timeout_secs"] = int(self.timeout_secs)
+        return out
+
+
+@dataclass(slots=True)
+class EvalConfigRecord:
+    size: str
+    region: str
+    max_concurrency: int = 4
+    timeout_secs: int = 300
+    freeze_on_failure: bool = False
+    template: str | None = None
+    from_snapshot: str | None = None
+    volumes: list[VolumeMountSpec] = field(default_factory=list)
+    cassette_id: str | None = None
+    vcr_on_miss: str | None = None
+    network_policy: NetworkPolicy | None = None
+    max_llm_spend_usd: float | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EvalConfigRecord:
+        raw_pol = data.get("network_policy")
+        raw_cap = data.get("max_llm_spend_usd")
+        return cls(
+            size=str(data.get("size") or "default"),
+            region=str(data.get("region") or ""),
+            template=data.get("template"),
+            from_snapshot=data.get("from_snapshot"),
+            volumes=[
+                VolumeMountSpec(
+                    volume=str(v.get("volume") or ""),
+                    mount_path=str(v.get("mount_path") or ""),
+                    revision=v.get("revision"),
+                    read_only=bool(v.get("read_only", False)),
+                )
+                for v in (data.get("volumes") or [])
+                if isinstance(v, Mapping)
+            ],
+            cassette_id=data.get("cassette_id"),
+            vcr_on_miss=data.get("vcr_on_miss"),
+            network_policy=NetworkPolicy.from_dict(raw_pol) if isinstance(raw_pol, Mapping) else None,
+            max_llm_spend_usd=float(raw_cap) if raw_cap is not None else None,
+            max_concurrency=int(data.get("max_concurrency", 4) or 4),
+            timeout_secs=int(data.get("timeout_secs", 300) or 300),
+            freeze_on_failure=bool(data.get("freeze_on_failure", False)),
+        )
+
+
+@dataclass(slots=True)
+class EvalTaskResultRecord:
+    id: str
+    command: str
+    status: str
+    name: str | None = None
+    grade_command: str | None = None
+    sandbox_id: str | None = None
+    exit_code: int | None = None
+    grade_exit_code: int | None = None
+    duration_ms: int = 0
+    stdout_tail: str = ""
+    stderr_tail: str = ""
+    compute_cost_usd: float = 0.0
+    llm_spend_usd: float = 0.0
+    receipt_id: str | None = None
+    debug_artifact_id: str | None = None
+    error: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EvalTaskResultRecord:
+        raw_ec = data.get("exit_code")
+        raw_gec = data.get("grade_exit_code")
+        return cls(
+            id=str(data.get("id") or ""),
+            name=data.get("name"),
+            command=str(data.get("command") or ""),
+            grade_command=data.get("grade_command"),
+            status=str(data.get("status") or ""),
+            sandbox_id=data.get("sandbox_id"),
+            exit_code=int(raw_ec) if raw_ec is not None else None,
+            grade_exit_code=int(raw_gec) if raw_gec is not None else None,
+            duration_ms=int(data.get("duration_ms", 0) or 0),
+            stdout_tail=str(data.get("stdout_tail") or ""),
+            stderr_tail=str(data.get("stderr_tail") or ""),
+            compute_cost_usd=float(data.get("compute_cost_usd", 0.0) or 0.0),
+            llm_spend_usd=float(data.get("llm_spend_usd", 0.0) or 0.0),
+            receipt_id=data.get("receipt_id"),
+            debug_artifact_id=data.get("debug_artifact_id"),
+            error=data.get("error"),
+            started_at=data.get("started_at"),
+            finished_at=data.get("finished_at"),
+        )
+
+
+@dataclass(slots=True)
+class EvalSummaryRecord:
+    total_tasks: int = 0
+    completed_tasks: int = 0
+    passed_tasks: int = 0
+    failed_tasks: int = 0
+    cancelled_tasks: int = 0
+    pass_rate: float = 0.0
+    total_compute_cost_usd: float = 0.0
+    total_llm_spend_usd: float = 0.0
+    total_duration_ms: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EvalSummaryRecord:
+        return cls(
+            total_tasks=int(data.get("total_tasks", 0) or 0),
+            completed_tasks=int(data.get("completed_tasks", 0) or 0),
+            passed_tasks=int(data.get("passed_tasks", 0) or 0),
+            failed_tasks=int(data.get("failed_tasks", 0) or 0),
+            cancelled_tasks=int(data.get("cancelled_tasks", 0) or 0),
+            pass_rate=float(data.get("pass_rate", 0.0) or 0.0),
+            total_compute_cost_usd=float(data.get("total_compute_cost_usd", 0.0) or 0.0),
+            total_llm_spend_usd=float(data.get("total_llm_spend_usd", 0.0) or 0.0),
+            total_duration_ms=int(data.get("total_duration_ms", 0) or 0),
+        )
+
+
+@dataclass(slots=True)
+class EvalRunRecord:
+    id: str
+    org_id: str
+    name: str
+    status: str
+    config: EvalConfigRecord
+    tasks: list[EvalTaskResultRecord] = field(default_factory=list)
+    summary: EvalSummaryRecord = field(default_factory=EvalSummaryRecord)
+    created_at: str = ""
+    updated_at: str = ""
+    finished_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EvalRunRecord:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            name=str(data.get("name") or ""),
+            status=str(data.get("status") or ""),
+            config=EvalConfigRecord.from_dict(data.get("config") or {}),
+            tasks=[
+                EvalTaskResultRecord.from_dict(t)
+                for t in (data.get("tasks") or [])
+                if isinstance(t, Mapping)
+            ],
+            summary=EvalSummaryRecord.from_dict(data.get("summary") or {}),
+            created_at=str(data.get("created_at") or ""),
+            updated_at=str(data.get("updated_at") or ""),
+            finished_at=data.get("finished_at"),
         )
