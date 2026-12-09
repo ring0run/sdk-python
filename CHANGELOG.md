@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 (2026-12-09)
+
+
+### Features
+
+* ship Wave 3 platform depth, isolated E2E suite, and DeepSec Fable 5.2 hardening (98c1c36)
+
 ## 0.7.0 (2026-12-08)
 
 
