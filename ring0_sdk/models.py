@@ -999,6 +999,35 @@ class StopResult:
 
 
 @dataclass(slots=True)
+class ResizeResult:
+    sandbox: Sandbox
+    previous_size: str
+    size: str
+    vcpus: int
+    memory_mib: int
+    disk_gib: int
+    resized_live: bool
+    restarted: bool
+    disk_expanded: bool
+    detail: str
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ResizeResult:
+        return cls(
+            sandbox=Sandbox.from_dict(data["sandbox"]),
+            previous_size=str(data.get("previous_size", "")),
+            size=str(data.get("size", "")),
+            vcpus=int(data.get("vcpus", 0)),
+            memory_mib=int(data.get("memory_mib", 0)),
+            disk_gib=int(data.get("disk_gib", 0)),
+            resized_live=bool(data.get("resized_live", False)),
+            restarted=bool(data.get("restarted", False)),
+            disk_expanded=bool(data.get("disk_expanded", False)),
+            detail=str(data.get("detail", "")),
+        )
+
+
+@dataclass(slots=True)
 class ExecResult:
     exit_code: int
     stdout: str

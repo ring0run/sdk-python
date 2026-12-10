@@ -232,6 +232,24 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                 ),
             )
 
+        if method == "PATCH" and pathname == "/api/v1/sandboxes/sbx-1/resize":
+            new_size = (body_json or {}).get("size", "small")
+            return self._send_json(
+                200,
+                {
+                    "sandbox": _sample_sandbox(id="sbx-1", size=new_size),
+                    "previous_size": "micro",
+                    "size": new_size,
+                    "vcpus": 2,
+                    "memory_mib": 4096,
+                    "disk_gib": 50,
+                    "resized_live": True,
+                    "restarted": False,
+                    "disk_expanded": True,
+                    "detail": "Resized microVM in place without restart.",
+                },
+            )
+
         if method == "DELETE" and pathname == "/api/v1/sandboxes/sbx-1":
             self.send_response(204)
             self.end_headers()
@@ -820,6 +838,31 @@ class Ring0PythonSdkTest(unittest.TestCase):
 
         sandboxes = self.client.list_sandboxes()
         self.assertEqual(len(sandboxes), 1)
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/sandboxes")
+
+        filtered_sandboxes = self.client.list_sandboxes(
+            state="running",
+            size="small",
+            name="worker",
+            limit=25,
+            offset=5,
+        )
+        self.assertEqual(len(filtered_sandboxes), 1)
+        filtered_parsed = urllib.parse.urlparse(self.server.recorded[-1]["path"])
+        filtered_qs = urllib.parse.parse_qs(filtered_parsed.query)
+        self.assertEqual(filtered_parsed.path, "/api/v1/sandboxes")
+        self.assertEqual(filtered_qs["state"], ["running"])
+        self.assertEqual(filtered_qs["size"], ["small"])
+        self.assertEqual(filtered_qs["name"], ["worker"])
+        self.assertEqual(filtered_qs["limit"], ["25"])
+        self.assertEqual(filtered_qs["offset"], ["5"])
+
+        partial_sandboxes = self.client.list_sandboxes(state="hibernated", offset=0)
+        self.assertEqual(len(partial_sandboxes), 1)
+        partial_qs = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.server.recorded[-1]["path"]).query
+        )
+        self.assertEqual(partial_qs, {"state": ["hibernated"], "offset": ["0"]})
 
         fetched = self.client.get_sandbox("sbx-1")
         self.assertEqual(fetched.id, "sbx-1")
@@ -950,6 +993,22 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertEqual(patched.idle_hibernate_secs, 900)
         self.assertEqual(patched.hard_ttl_secs, 172800)
         self.assertEqual(self.server.recorded[-1]["method"], "PATCH")
+
+        # PATCH /sandboxes/{id}/resize
+        resized = self.client.resize_sandbox("sbx-1", "small")
+        self.assertEqual(resized.previous_size, "micro")
+        self.assertEqual(resized.size, "small")
+        self.assertEqual(resized.vcpus, 2)
+        self.assertEqual(resized.memory_mib, 4096)
+        self.assertEqual(resized.disk_gib, 50)
+        self.assertTrue(resized.resized_live)
+        self.assertFalse(resized.restarted)
+        self.assertTrue(resized.disk_expanded)
+        self.assertEqual(resized.detail, "Resized microVM in place without restart.")
+        self.assertEqual(resized.sandbox.size, "small")
+        self.assertEqual(self.server.recorded[-1]["method"], "PATCH")
+        self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/sandboxes/sbx-1/resize")
+        self.assertEqual(self.server.recorded[-1]["body"], {"size": "small"})
 
         # Encrypted Org Secrets Vault CRUD
         created_secret = self.client.create_secret(
@@ -1731,8 +1790,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                157,
-                f"expected 157 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                158,
+                f"expected 158 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,

@@ -61,6 +61,7 @@ from .models import (
     ReadFileResult,
     ReceiptJwks,
     ResetDoomLoopResult,
+    ResizeResult,
     ResolveApprovalResult,
     RevokeOAuthGrantResult,
     RewindResult,
@@ -423,9 +424,28 @@ class Ring0Client:
         data = self._request("POST", "/sandboxes", body=payload, headers=headers)
         return Sandbox.from_dict(data)
 
-    def list_sandboxes(self) -> list[Sandbox]:
-        """GET /api/v1/sandboxes."""
-        data = self._request("GET", "/sandboxes")
+    def list_sandboxes(
+        self,
+        *,
+        state: str | None = None,
+        size: str | None = None,
+        name: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> list[Sandbox]:
+        """GET /api/v1/sandboxes with optional state/size/name filters and limit/offset pagination."""
+        query: dict[str, Any] = {}
+        if state is not None:
+            query["state"] = state
+        if size is not None:
+            query["size"] = size
+        if name is not None:
+            query["name"] = name
+        if limit is not None:
+            query["limit"] = limit
+        if offset is not None:
+            query["offset"] = offset
+        data = self._request("GET", "/sandboxes", query=query or None)
         return [Sandbox.from_dict(item) for item in data]
 
     def get_sandbox(self, sandbox_id: str) -> Sandbox:
@@ -454,6 +474,16 @@ class Ring0Client:
             payload["ttl_action"] = ttl_action
         data = self._request("PATCH", f"/sandboxes/{_quote(sandbox_id)}", body=payload)
         return Sandbox.from_dict(data)
+
+    def resize_sandbox(self, sandbox_id: str, size: str) -> ResizeResult:
+        """PATCH /api/v1/sandboxes/{id}/resize."""
+        data = self._request(
+            "PATCH",
+            f"/sandboxes/{_quote(sandbox_id)}/resize",
+            body={"size": size},
+            timeout=max(self.timeout, 120.0),
+        )
+        return ResizeResult.from_dict(data)
 
     def destroy_sandbox(self, sandbox_id: str) -> None:
         """DELETE /api/v1/sandboxes/{id} (204 No Content)."""
