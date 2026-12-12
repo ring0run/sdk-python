@@ -48,9 +48,11 @@ from ring0_sdk import (  # noqa: E402
     FreezeDebugResult,
     GetTemplateResult,
     GitPushRule,
+    KafkaProxyRule,
     ListCheckpointsResult,
     ListTemplatesResult,
     LlmModelUsage,
+    MongoProxyRule,
     MySqlProxyRule,
     NetworkPolicy,
     OfficialTemplateView,
@@ -1654,6 +1656,46 @@ class TestApiParity(unittest.TestCase):
                         approval_webhook_url="",
                     )
                 ],
+                mongo_rules=[
+                    MongoProxyRule(
+                        id="mongo-staging",
+                        host_alias="mongo.internal",
+                        listen_port=27017,
+                        upstream_host="mongo.staging.example.com",
+                        upstream_port=27017,
+                        upstream_database="staging_app",
+                        auth_source="admin",
+                        upstream_user="app_svc",
+                        upstream_password="secret:STAGING_MONGO_PASS",
+                        upstream_tls=True,
+                        dummy_user="agent",
+                        dummy_password="dummy_mongo_pw",
+                        mode="approve_writes",
+                        approval_timeout_secs=300,
+                        approval_hibernate_after_secs=60,
+                        approval_webhook_url="",
+                    )
+                ],
+                kafka_rules=[
+                    KafkaProxyRule(
+                        id="kafka-staging",
+                        host_alias="kafka.internal",
+                        listen_port=9092,
+                        upstream_host="kafka.staging.example.com",
+                        upstream_port=9092,
+                        sasl_mechanism="SCRAM-SHA-256",
+                        sasl_username="kafka_svc",
+                        sasl_password="secret:STAGING_KAFKA_PASS",
+                        upstream_tls=True,
+                        dummy_username="agent",
+                        dummy_password="dummy_kafka_pw",
+                        mode="approve_destructive",
+                        allow_topics=["events.staging", "agent-tasks"],
+                        approval_timeout_secs=300,
+                        approval_hibernate_after_secs=60,
+                        approval_webhook_url="",
+                    )
+                ],
                 budget_group_id="bg-1",
             ),
         )
@@ -1716,6 +1758,40 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(sent_mysql["mode"], "approve_destructive")
         self.assertEqual(sent_mysql["approval_timeout_secs"], 300)
         self.assertEqual(sent_mysql["approval_hibernate_after_secs"], 60)
+        self.assertEqual(len(sent_policy["mongo_rules"]), 1)
+        sent_mongo = sent_policy["mongo_rules"][0]
+        self.assertEqual(sent_mongo["id"], "mongo-staging")
+        self.assertEqual(sent_mongo["host_alias"], "mongo.internal")
+        self.assertEqual(sent_mongo["listen_port"], 27017)
+        self.assertEqual(sent_mongo["upstream_host"], "mongo.staging.example.com")
+        self.assertEqual(sent_mongo["upstream_port"], 27017)
+        self.assertEqual(sent_mongo["upstream_database"], "staging_app")
+        self.assertEqual(sent_mongo["auth_source"], "admin")
+        self.assertEqual(sent_mongo["upstream_user"], "app_svc")
+        self.assertEqual(sent_mongo["upstream_password"], "secret:STAGING_MONGO_PASS")
+        self.assertTrue(sent_mongo["upstream_tls"])
+        self.assertEqual(sent_mongo["dummy_user"], "agent")
+        self.assertEqual(sent_mongo["dummy_password"], "dummy_mongo_pw")
+        self.assertEqual(sent_mongo["mode"], "approve_writes")
+        self.assertEqual(sent_mongo["approval_timeout_secs"], 300)
+        self.assertEqual(sent_mongo["approval_hibernate_after_secs"], 60)
+        self.assertEqual(len(sent_policy["kafka_rules"]), 1)
+        sent_kafka = sent_policy["kafka_rules"][0]
+        self.assertEqual(sent_kafka["id"], "kafka-staging")
+        self.assertEqual(sent_kafka["host_alias"], "kafka.internal")
+        self.assertEqual(sent_kafka["listen_port"], 9092)
+        self.assertEqual(sent_kafka["upstream_host"], "kafka.staging.example.com")
+        self.assertEqual(sent_kafka["upstream_port"], 9092)
+        self.assertEqual(sent_kafka["sasl_mechanism"], "SCRAM-SHA-256")
+        self.assertEqual(sent_kafka["sasl_username"], "kafka_svc")
+        self.assertEqual(sent_kafka["sasl_password"], "secret:STAGING_KAFKA_PASS")
+        self.assertTrue(sent_kafka["upstream_tls"])
+        self.assertEqual(sent_kafka["dummy_username"], "agent")
+        self.assertEqual(sent_kafka["dummy_password"], "dummy_kafka_pw")
+        self.assertEqual(sent_kafka["mode"], "approve_destructive")
+        self.assertEqual(sent_kafka["allow_topics"], ["events.staging", "agent-tasks"])
+        self.assertEqual(sent_kafka["approval_timeout_secs"], 300)
+        self.assertEqual(sent_kafka["approval_hibernate_after_secs"], 60)
         roundtrip_policy = NetworkPolicy.from_dict(sent_policy)
         self.assertEqual(len(roundtrip_policy.ssh_rules), 1)
         self.assertEqual(roundtrip_policy.ssh_rules[0].to_dict(), sent_ssh)
@@ -1723,7 +1799,11 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(roundtrip_policy.redis_rules[0].to_dict(), sent_redis)
         self.assertEqual(len(roundtrip_policy.mysql_rules), 1)
         self.assertEqual(roundtrip_policy.mysql_rules[0].to_dict(), sent_mysql)
-        # Defaults check for minimal RedisProxyRule and MySqlProxyRule
+        self.assertEqual(len(roundtrip_policy.mongo_rules), 1)
+        self.assertEqual(roundtrip_policy.mongo_rules[0].to_dict(), sent_mongo)
+        self.assertEqual(len(roundtrip_policy.kafka_rules), 1)
+        self.assertEqual(roundtrip_policy.kafka_rules[0].to_dict(), sent_kafka)
+        # Defaults check for minimal RedisProxyRule, MySqlProxyRule, MongoProxyRule, and KafkaProxyRule
         default_redis = RedisProxyRule.from_dict({"upstream_host": "r.example.com"})
         self.assertEqual(default_redis.host_alias, "redis.internal")
         self.assertEqual(default_redis.listen_port, 6379)
@@ -1743,6 +1823,27 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(default_mysql.upstream_port, 3306)
         self.assertTrue(default_mysql.upstream_tls)
         self.assertEqual(default_mysql.mode, "read_only")
+        default_mongo = MongoProxyRule.from_dict(
+            {
+                "upstream_host": "mg.example.com",
+                "upstream_user": "svc",
+                "upstream_password": "secret:MONGO_PW",
+            }
+        )
+        self.assertEqual(default_mongo.host_alias, "mongo.internal")
+        self.assertEqual(default_mongo.listen_port, 27017)
+        self.assertEqual(default_mongo.upstream_port, 27017)
+        self.assertEqual(default_mongo.auth_source, "admin")
+        self.assertTrue(default_mongo.upstream_tls)
+        self.assertEqual(default_mongo.mode, "read_only")
+        default_kafka = KafkaProxyRule.from_dict({"upstream_host": "k.example.com"})
+        self.assertEqual(default_kafka.host_alias, "kafka.internal")
+        self.assertEqual(default_kafka.listen_port, 9092)
+        self.assertEqual(default_kafka.upstream_port, 9092)
+        self.assertEqual(default_kafka.sasl_mechanism, "SCRAM-SHA-256")
+        self.assertTrue(default_kafka.upstream_tls)
+        self.assertEqual(default_kafka.mode, "read_only")
+        self.assertEqual(default_kafka.allow_topics, [])
         self.assertEqual(
             roundtrip_policy.credentials[0].path_prefix, "/acme.billing.v1.BillingService/"
         )

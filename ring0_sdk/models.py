@@ -429,6 +429,148 @@ class MySqlProxyRule:
 
 
 @dataclass(slots=True)
+class MongoProxyRule:
+    upstream_host: str
+    upstream_user: str = ""
+    upstream_password: str = ""
+    id: str = ""
+    host_alias: str = "mongo.internal"
+    listen_port: int = 27017
+    upstream_port: int = 27017
+    upstream_database: str = ""
+    auth_source: str = "admin"
+    upstream_tls: bool = True
+    dummy_user: str = ""
+    dummy_password: str = ""
+    mode: str = "read_only"
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "upstream_database": self.upstream_database,
+            "auth_source": self.auth_source,
+            "upstream_user": self.upstream_user,
+            "upstream_password": self.upstream_password,
+            "upstream_tls": bool(self.upstream_tls),
+            "dummy_user": self.dummy_user,
+            "dummy_password": self.dummy_password,
+            "mode": self.mode,
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> MongoProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or "mongo.internal"),
+            listen_port=int(data.get("listen_port") or 27017),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port") or 27017),
+            upstream_database=str(data.get("upstream_database") or ""),
+            auth_source=str(data.get("auth_source") or "admin"),
+            upstream_user=str(data.get("upstream_user") or ""),
+            upstream_password=str(data.get("upstream_password") or ""),
+            upstream_tls=(
+                bool(data["upstream_tls"]) if data.get("upstream_tls") is not None else True
+            ),
+            dummy_user=str(data.get("dummy_user") or ""),
+            dummy_password=str(data.get("dummy_password") or ""),
+            mode=str(data.get("mode") or "read_only"),
+            approval_timeout_secs=(
+                int(data["approval_timeout_secs"])
+                if data.get("approval_timeout_secs") is not None
+                else 300
+            ),
+            approval_hibernate_after_secs=(
+                int(data["approval_hibernate_after_secs"])
+                if data.get("approval_hibernate_after_secs") is not None
+                else 0
+            ),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
+class KafkaProxyRule:
+    upstream_host: str
+    id: str = ""
+    host_alias: str = "kafka.internal"
+    listen_port: int = 9092
+    upstream_port: int = 9092
+    sasl_mechanism: str = "SCRAM-SHA-256"
+    sasl_username: str = ""
+    sasl_password: str = ""
+    upstream_tls: bool = True
+    dummy_username: str = ""
+    dummy_password: str = ""
+    mode: str = "read_only"
+    allow_topics: list[str] = field(default_factory=list)
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "sasl_mechanism": self.sasl_mechanism,
+            "sasl_username": self.sasl_username,
+            "sasl_password": self.sasl_password,
+            "upstream_tls": bool(self.upstream_tls),
+            "dummy_username": self.dummy_username,
+            "dummy_password": self.dummy_password,
+            "mode": self.mode,
+            "allow_topics": list(self.allow_topics),
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> KafkaProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or "kafka.internal"),
+            listen_port=int(data.get("listen_port") or 9092),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port") or 9092),
+            sasl_mechanism=str(data.get("sasl_mechanism") or "SCRAM-SHA-256"),
+            sasl_username=str(data.get("sasl_username") or ""),
+            sasl_password=str(data.get("sasl_password") or ""),
+            upstream_tls=(
+                bool(data["upstream_tls"]) if data.get("upstream_tls") is not None else True
+            ),
+            dummy_username=str(data.get("dummy_username") or ""),
+            dummy_password=str(data.get("dummy_password") or ""),
+            mode=str(data.get("mode") or "read_only"),
+            allow_topics=list(data.get("allow_topics") or []),
+            approval_timeout_secs=(
+                int(data["approval_timeout_secs"])
+                if data.get("approval_timeout_secs") is not None
+                else 300
+            ),
+            approval_hibernate_after_secs=(
+                int(data["approval_hibernate_after_secs"])
+                if data.get("approval_hibernate_after_secs") is not None
+                else 0
+            ),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
 class DoomLoopGuard:
     enabled: bool = False
     max_spend_usd: float = 0.0
@@ -745,6 +887,8 @@ class NetworkPolicy:
     ssh_rules: list[SshProxyRule] = field(default_factory=list)
     redis_rules: list[RedisProxyRule] = field(default_factory=list)
     mysql_rules: list[MySqlProxyRule] = field(default_factory=list)
+    mongo_rules: list[MongoProxyRule] = field(default_factory=list)
+    kafka_rules: list[KafkaProxyRule] = field(default_factory=list)
     budget_group_id: str | None = None
     learn_window_secs: int | None = None
     learn_started_unix: int | None = None
@@ -794,6 +938,16 @@ class NetworkPolicy:
                 m.to_dict() if isinstance(m, MySqlProxyRule) else dict(m)
                 for m in self.mysql_rules
             ]
+        if self.mongo_rules:
+            out["mongo_rules"] = [
+                m.to_dict() if isinstance(m, MongoProxyRule) else dict(m)
+                for m in self.mongo_rules
+            ]
+        if self.kafka_rules:
+            out["kafka_rules"] = [
+                k.to_dict() if isinstance(k, KafkaProxyRule) else dict(k)
+                for k in self.kafka_rules
+            ]
         if self.budget_group_id is not None:
             out["budget_group_id"] = self.budget_group_id
         if self.learn_window_secs is not None:
@@ -842,6 +996,12 @@ class NetworkPolicy:
             ],
             mysql_rules=[
                 MySqlProxyRule.from_dict(m) for m in (data.get("mysql_rules") or [])
+            ],
+            mongo_rules=[
+                MongoProxyRule.from_dict(m) for m in (data.get("mongo_rules") or [])
+            ],
+            kafka_rules=[
+                KafkaProxyRule.from_dict(k) for k in (data.get("kafka_rules") or [])
             ],
             budget_group_id=data.get("budget_group_id"),
             learn_window_secs=(
