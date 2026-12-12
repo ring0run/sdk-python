@@ -51,11 +51,13 @@ from ring0_sdk import (  # noqa: E402
     ListCheckpointsResult,
     ListTemplatesResult,
     LlmModelUsage,
+    MySqlProxyRule,
     NetworkPolicy,
     OfficialTemplateView,
     PostgresProxyRule,
     ReceiptDebugArtifact,
     ReceiptEgressTraceEntry,
+    RedisProxyRule,
     ResetDoomLoopResult,
     RewindResult,
     Ring0Client,
@@ -1614,6 +1616,44 @@ class TestApiParity(unittest.TestCase):
                         approval_webhook_url="",
                     )
                 ],
+                redis_rules=[
+                    RedisProxyRule(
+                        id="redis-staging",
+                        host_alias="redis.internal",
+                        listen_port=6379,
+                        upstream_host="redis.staging.example.com",
+                        upstream_port=6379,
+                        upstream_username="agent_ro",
+                        upstream_password="secret:STAGING_REDIS_PASS",
+                        upstream_tls=True,
+                        upstream_db=2,
+                        dummy_password="dummy_redis_pw",
+                        mode="approve_writes",
+                        allow_key_prefixes=["agent:", "cache:"],
+                        approval_timeout_secs=300,
+                        approval_hibernate_after_secs=60,
+                        approval_webhook_url="",
+                    )
+                ],
+                mysql_rules=[
+                    MySqlProxyRule(
+                        id="mysql-staging",
+                        host_alias="mysql.internal",
+                        listen_port=3306,
+                        upstream_host="mysql.staging.example.com",
+                        upstream_port=3306,
+                        upstream_database="staging_app",
+                        upstream_user="app_svc",
+                        upstream_password="secret:STAGING_MYSQL_PASS",
+                        upstream_tls=True,
+                        dummy_user="agent",
+                        dummy_password="dummy_mysql_pw",
+                        mode="approve_destructive",
+                        approval_timeout_secs=300,
+                        approval_hibernate_after_secs=60,
+                        approval_webhook_url="",
+                    )
+                ],
                 budget_group_id="bg-1",
             ),
         )
@@ -1644,9 +1684,65 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(sent_ssh["approval_timeout_secs"], 300)
         self.assertEqual(sent_ssh["approval_hibernate_after_secs"], 60)
         self.assertEqual(sent_ssh["approval_webhook_url"], "")
+        self.assertEqual(len(sent_policy["redis_rules"]), 1)
+        sent_redis = sent_policy["redis_rules"][0]
+        self.assertEqual(sent_redis["id"], "redis-staging")
+        self.assertEqual(sent_redis["host_alias"], "redis.internal")
+        self.assertEqual(sent_redis["listen_port"], 6379)
+        self.assertEqual(sent_redis["upstream_host"], "redis.staging.example.com")
+        self.assertEqual(sent_redis["upstream_port"], 6379)
+        self.assertEqual(sent_redis["upstream_username"], "agent_ro")
+        self.assertEqual(sent_redis["upstream_password"], "secret:STAGING_REDIS_PASS")
+        self.assertTrue(sent_redis["upstream_tls"])
+        self.assertEqual(sent_redis["upstream_db"], 2)
+        self.assertEqual(sent_redis["dummy_password"], "dummy_redis_pw")
+        self.assertEqual(sent_redis["mode"], "approve_writes")
+        self.assertEqual(sent_redis["allow_key_prefixes"], ["agent:", "cache:"])
+        self.assertEqual(sent_redis["approval_timeout_secs"], 300)
+        self.assertEqual(sent_redis["approval_hibernate_after_secs"], 60)
+        self.assertEqual(len(sent_policy["mysql_rules"]), 1)
+        sent_mysql = sent_policy["mysql_rules"][0]
+        self.assertEqual(sent_mysql["id"], "mysql-staging")
+        self.assertEqual(sent_mysql["host_alias"], "mysql.internal")
+        self.assertEqual(sent_mysql["listen_port"], 3306)
+        self.assertEqual(sent_mysql["upstream_host"], "mysql.staging.example.com")
+        self.assertEqual(sent_mysql["upstream_port"], 3306)
+        self.assertEqual(sent_mysql["upstream_database"], "staging_app")
+        self.assertEqual(sent_mysql["upstream_user"], "app_svc")
+        self.assertEqual(sent_mysql["upstream_password"], "secret:STAGING_MYSQL_PASS")
+        self.assertTrue(sent_mysql["upstream_tls"])
+        self.assertEqual(sent_mysql["dummy_user"], "agent")
+        self.assertEqual(sent_mysql["dummy_password"], "dummy_mysql_pw")
+        self.assertEqual(sent_mysql["mode"], "approve_destructive")
+        self.assertEqual(sent_mysql["approval_timeout_secs"], 300)
+        self.assertEqual(sent_mysql["approval_hibernate_after_secs"], 60)
         roundtrip_policy = NetworkPolicy.from_dict(sent_policy)
         self.assertEqual(len(roundtrip_policy.ssh_rules), 1)
         self.assertEqual(roundtrip_policy.ssh_rules[0].to_dict(), sent_ssh)
+        self.assertEqual(len(roundtrip_policy.redis_rules), 1)
+        self.assertEqual(roundtrip_policy.redis_rules[0].to_dict(), sent_redis)
+        self.assertEqual(len(roundtrip_policy.mysql_rules), 1)
+        self.assertEqual(roundtrip_policy.mysql_rules[0].to_dict(), sent_mysql)
+        # Defaults check for minimal RedisProxyRule and MySqlProxyRule
+        default_redis = RedisProxyRule.from_dict({"upstream_host": "r.example.com"})
+        self.assertEqual(default_redis.host_alias, "redis.internal")
+        self.assertEqual(default_redis.listen_port, 6379)
+        self.assertEqual(default_redis.upstream_port, 6379)
+        self.assertTrue(default_redis.upstream_tls)
+        self.assertEqual(default_redis.upstream_db, 0)
+        self.assertEqual(default_redis.mode, "read_only")
+        default_mysql = MySqlProxyRule.from_dict(
+            {
+                "upstream_host": "m.example.com",
+                "upstream_user": "svc",
+                "upstream_password": "secret:MYSQL_PW",
+            }
+        )
+        self.assertEqual(default_mysql.host_alias, "mysql.internal")
+        self.assertEqual(default_mysql.listen_port, 3306)
+        self.assertEqual(default_mysql.upstream_port, 3306)
+        self.assertTrue(default_mysql.upstream_tls)
+        self.assertEqual(default_mysql.mode, "read_only")
         self.assertEqual(
             roundtrip_policy.credentials[0].path_prefix, "/acme.billing.v1.BillingService/"
         )

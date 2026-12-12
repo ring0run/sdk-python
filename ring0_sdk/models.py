@@ -291,6 +291,144 @@ class SshProxyRule:
 
 
 @dataclass(slots=True)
+class RedisProxyRule:
+    upstream_host: str
+    id: str = ""
+    host_alias: str = "redis.internal"
+    listen_port: int = 6379
+    upstream_port: int = 6379
+    upstream_username: str = ""
+    upstream_password: str = ""
+    upstream_tls: bool = True
+    upstream_db: int = 0
+    dummy_password: str = ""
+    mode: str = "read_only"
+    allow_key_prefixes: list[str] = field(default_factory=list)
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "upstream_username": self.upstream_username,
+            "upstream_password": self.upstream_password,
+            "upstream_tls": bool(self.upstream_tls),
+            "upstream_db": int(self.upstream_db),
+            "dummy_password": self.dummy_password,
+            "mode": self.mode,
+            "allow_key_prefixes": list(self.allow_key_prefixes),
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RedisProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or "redis.internal"),
+            listen_port=int(data.get("listen_port") or 6379),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port") or 6379),
+            upstream_username=str(data.get("upstream_username") or ""),
+            upstream_password=str(data.get("upstream_password") or ""),
+            upstream_tls=(
+                bool(data["upstream_tls"]) if data.get("upstream_tls") is not None else True
+            ),
+            upstream_db=(
+                int(data["upstream_db"]) if data.get("upstream_db") is not None else 0
+            ),
+            dummy_password=str(data.get("dummy_password") or ""),
+            mode=str(data.get("mode") or "read_only"),
+            allow_key_prefixes=list(data.get("allow_key_prefixes") or []),
+            approval_timeout_secs=(
+                int(data["approval_timeout_secs"])
+                if data.get("approval_timeout_secs") is not None
+                else 300
+            ),
+            approval_hibernate_after_secs=(
+                int(data["approval_hibernate_after_secs"])
+                if data.get("approval_hibernate_after_secs") is not None
+                else 0
+            ),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
+class MySqlProxyRule:
+    upstream_host: str
+    upstream_user: str = ""
+    upstream_password: str = ""
+    id: str = ""
+    host_alias: str = "mysql.internal"
+    listen_port: int = 3306
+    upstream_port: int = 3306
+    upstream_database: str = ""
+    upstream_tls: bool = True
+    dummy_user: str = ""
+    dummy_password: str = ""
+    mode: str = "read_only"
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "upstream_database": self.upstream_database,
+            "upstream_user": self.upstream_user,
+            "upstream_password": self.upstream_password,
+            "upstream_tls": bool(self.upstream_tls),
+            "dummy_user": self.dummy_user,
+            "dummy_password": self.dummy_password,
+            "mode": self.mode,
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> MySqlProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or "mysql.internal"),
+            listen_port=int(data.get("listen_port") or 3306),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port") or 3306),
+            upstream_database=str(data.get("upstream_database") or ""),
+            upstream_user=str(data.get("upstream_user") or ""),
+            upstream_password=str(data.get("upstream_password") or ""),
+            upstream_tls=(
+                bool(data["upstream_tls"]) if data.get("upstream_tls") is not None else True
+            ),
+            dummy_user=str(data.get("dummy_user") or ""),
+            dummy_password=str(data.get("dummy_password") or ""),
+            mode=str(data.get("mode") or "read_only"),
+            approval_timeout_secs=(
+                int(data["approval_timeout_secs"])
+                if data.get("approval_timeout_secs") is not None
+                else 300
+            ),
+            approval_hibernate_after_secs=(
+                int(data["approval_hibernate_after_secs"])
+                if data.get("approval_hibernate_after_secs") is not None
+                else 0
+            ),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
 class DoomLoopGuard:
     enabled: bool = False
     max_spend_usd: float = 0.0
@@ -605,6 +743,8 @@ class NetworkPolicy:
     git_rules: list[GitPushRule] = field(default_factory=list)
     postgres_rules: list[PostgresProxyRule] = field(default_factory=list)
     ssh_rules: list[SshProxyRule] = field(default_factory=list)
+    redis_rules: list[RedisProxyRule] = field(default_factory=list)
+    mysql_rules: list[MySqlProxyRule] = field(default_factory=list)
     budget_group_id: str | None = None
     learn_window_secs: int | None = None
     learn_started_unix: int | None = None
@@ -643,6 +783,16 @@ class NetworkPolicy:
             out["ssh_rules"] = [
                 s.to_dict() if isinstance(s, SshProxyRule) else dict(s)
                 for s in self.ssh_rules
+            ]
+        if self.redis_rules:
+            out["redis_rules"] = [
+                r.to_dict() if isinstance(r, RedisProxyRule) else dict(r)
+                for r in self.redis_rules
+            ]
+        if self.mysql_rules:
+            out["mysql_rules"] = [
+                m.to_dict() if isinstance(m, MySqlProxyRule) else dict(m)
+                for m in self.mysql_rules
             ]
         if self.budget_group_id is not None:
             out["budget_group_id"] = self.budget_group_id
@@ -686,6 +836,12 @@ class NetworkPolicy:
             ],
             ssh_rules=[
                 SshProxyRule.from_dict(s) for s in (data.get("ssh_rules") or [])
+            ],
+            redis_rules=[
+                RedisProxyRule.from_dict(r) for r in (data.get("redis_rules") or [])
+            ],
+            mysql_rules=[
+                MySqlProxyRule.from_dict(m) for m in (data.get("mysql_rules") or [])
             ],
             budget_group_id=data.get("budget_group_id"),
             learn_window_secs=(
