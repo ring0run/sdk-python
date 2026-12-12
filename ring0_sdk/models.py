@@ -214,6 +214,83 @@ class PostgresProxyRule:
 
 
 @dataclass(slots=True)
+class SshProxyRule:
+    upstream_host: str
+    id: str = ""
+    host_alias: str = "ssh.internal"
+    listen_port: int = 22
+    upstream_port: int = 22
+    upstream_user: str = ""
+    credential_value: str = ""
+    dummy_user: str = ""
+    upstream_host_key_sha256: str = ""
+    allow_commands: list[str] = field(default_factory=list)
+    allow_ref_prefixes: list[str] = field(default_factory=list)
+    protected_refs: list[str] = field(default_factory=list)
+    require_approval_on_protected: bool = True
+    require_approval_on_delete: bool = True
+    require_approval_on_unknown_cmd: bool = False
+    approval_timeout_secs: int = 300
+    approval_hibernate_after_secs: int = 0
+    approval_webhook_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "host_alias": self.host_alias,
+            "listen_port": int(self.listen_port),
+            "upstream_host": self.upstream_host,
+            "upstream_port": int(self.upstream_port),
+            "upstream_user": self.upstream_user,
+            "credential_value": self.credential_value,
+            "dummy_user": self.dummy_user,
+            "upstream_host_key_sha256": self.upstream_host_key_sha256,
+            "allow_commands": list(self.allow_commands),
+            "allow_ref_prefixes": list(self.allow_ref_prefixes),
+            "protected_refs": list(self.protected_refs),
+            "require_approval_on_protected": bool(self.require_approval_on_protected),
+            "require_approval_on_delete": bool(self.require_approval_on_delete),
+            "require_approval_on_unknown_cmd": bool(self.require_approval_on_unknown_cmd),
+            "approval_timeout_secs": int(self.approval_timeout_secs),
+            "approval_hibernate_after_secs": int(self.approval_hibernate_after_secs),
+            "approval_webhook_url": self.approval_webhook_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SshProxyRule:
+        return cls(
+            id=str(data.get("id") or ""),
+            host_alias=str(data.get("host_alias") or "ssh.internal"),
+            listen_port=int(data.get("listen_port") or 22),
+            upstream_host=str(data["upstream_host"]),
+            upstream_port=int(data.get("upstream_port") or 22),
+            upstream_user=str(data.get("upstream_user") or ""),
+            credential_value=str(data.get("credential_value") or ""),
+            dummy_user=str(data.get("dummy_user") or ""),
+            upstream_host_key_sha256=str(data.get("upstream_host_key_sha256") or ""),
+            allow_commands=list(data.get("allow_commands") or []),
+            allow_ref_prefixes=list(data.get("allow_ref_prefixes") or []),
+            protected_refs=list(data.get("protected_refs") or []),
+            require_approval_on_protected=bool(data.get("require_approval_on_protected", True)),
+            require_approval_on_delete=bool(data.get("require_approval_on_delete", True)),
+            require_approval_on_unknown_cmd=bool(
+                data.get("require_approval_on_unknown_cmd", False)
+            ),
+            approval_timeout_secs=(
+                int(data["approval_timeout_secs"])
+                if data.get("approval_timeout_secs") is not None
+                else 300
+            ),
+            approval_hibernate_after_secs=(
+                int(data["approval_hibernate_after_secs"])
+                if data.get("approval_hibernate_after_secs") is not None
+                else 0
+            ),
+            approval_webhook_url=str(data.get("approval_webhook_url") or ""),
+        )
+
+
+@dataclass(slots=True)
 class DoomLoopGuard:
     enabled: bool = False
     max_spend_usd: float = 0.0
@@ -527,6 +604,7 @@ class NetworkPolicy:
     approvals: list[ApprovalRule] = field(default_factory=list)
     git_rules: list[GitPushRule] = field(default_factory=list)
     postgres_rules: list[PostgresProxyRule] = field(default_factory=list)
+    ssh_rules: list[SshProxyRule] = field(default_factory=list)
     budget_group_id: str | None = None
     learn_window_secs: int | None = None
     learn_started_unix: int | None = None
@@ -560,6 +638,11 @@ class NetworkPolicy:
             out["postgres_rules"] = [
                 p.to_dict() if isinstance(p, PostgresProxyRule) else dict(p)
                 for p in self.postgres_rules
+            ]
+        if self.ssh_rules:
+            out["ssh_rules"] = [
+                s.to_dict() if isinstance(s, SshProxyRule) else dict(s)
+                for s in self.ssh_rules
             ]
         if self.budget_group_id is not None:
             out["budget_group_id"] = self.budget_group_id
@@ -600,6 +683,9 @@ class NetworkPolicy:
             git_rules=[GitPushRule.from_dict(g) for g in (data.get("git_rules") or [])],
             postgres_rules=[
                 PostgresProxyRule.from_dict(p) for p in (data.get("postgres_rules") or [])
+            ],
+            ssh_rules=[
+                SshProxyRule.from_dict(s) for s in (data.get("ssh_rules") or [])
             ],
             budget_group_id=data.get("budget_group_id"),
             learn_window_secs=(

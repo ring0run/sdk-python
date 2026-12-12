@@ -63,6 +63,7 @@ from ring0_sdk import (  # noqa: E402
     SandboxCheckpoint,
     ScreenshotResult,
     SlackApprovalsResult,
+    SshProxyRule,
     StackServiceSpec,
     TemplateRecord,
     TestSlackApprovalsResult,
@@ -1541,15 +1542,45 @@ class TestApiParity(unittest.TestCase):
         cls.server.server_close()
 
     def test_full_api_parity_surface(self) -> None:
-        # Create sandbox with volumes, vlan, hibernate-on-approval-hold, and wire rules
+        # Create sandbox with volumes, vlan, hibernate-on-approval-hold, wire rules (Git/Postgres/SSH), and gRPC rules
         sbx = self.client.create_sandbox(
             name="agent-1",
             vlan="mesh",
             volumes=[VolumeMountSpec(volume="monorepo", revision="v1", mount_path="/workspace")],
             network_policy=NetworkPolicy(
                 outbound="allow",
-                allow_domains=["github.com"],
-                approvals=[ApprovalRule(id="deploy", domain="api.prod.example", hibernate_after_secs=60)],
+                allow_domains=["github.com", "grpc.billing.example.com"],
+                credentials=[
+                    CredentialRule(
+                        domain="grpc.billing.example.com",
+                        methods=["POST"],
+                        path_prefix="/acme.billing.v1.BillingService/",
+                        header_name="authorization",
+                        placeholder="Bearer placeholder_billing",
+                        secret_ref="secret:BILLING_GRPC_TOKEN",
+                    )
+                ],
+                budgets=[
+                    BudgetRule(
+                        id="grpc-charge-cap",
+                        domain="grpc.billing.example.com",
+                        methods=["POST"],
+                        path_prefix="/acme.billing.v1.BillingService/CreateCharge",
+                        max_requests=20,
+                        window_secs=3600,
+                    )
+                ],
+                approvals=[
+                    ApprovalRule(id="deploy", domain="api.prod.example", hibernate_after_secs=60),
+                    ApprovalRule(
+                        id="grpc-charge-gate",
+                        domain="grpc.billing.example.com",
+                        methods=["POST"],
+                        path_prefix="/acme.billing.v1.BillingService/CreateCharge",
+                        timeout_secs=300,
+                        hibernate_after_secs=60,
+                    ),
+                ],
                 git_rules=[GitPushRule(domain="github.com", protected_refs=["refs/heads/main"])],
                 postgres_rules=[
                     PostgresProxyRule(
@@ -1561,12 +1592,68 @@ class TestApiParity(unittest.TestCase):
                         mode="approve_writes",
                     )
                 ],
+                ssh_rules=[
+                    SshProxyRule(
+                        id="ssh-github",
+                        host_alias="ssh.internal",
+                        listen_port=22,
+                        upstream_host="github.com",
+                        upstream_port=22,
+                        upstream_user="git",
+                        credential_value="secret:GITHUB_DEPLOY_KEY",
+                        dummy_user="git",
+                        upstream_host_key_sha256="SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU",
+                        allow_commands=[],
+                        allow_ref_prefixes=["refs/heads/feat/"],
+                        protected_refs=["refs/heads/main", "refs/heads/master"],
+                        require_approval_on_protected=True,
+                        require_approval_on_delete=True,
+                        require_approval_on_unknown_cmd=False,
+                        approval_timeout_secs=300,
+                        approval_hibernate_after_secs=60,
+                        approval_webhook_url="",
+                    )
+                ],
                 budget_group_id="bg-1",
             ),
         )
         self.assertEqual(sbx.attached_volumes[0].volume_slug, "monorepo")
         self.assertEqual(self.server.recorded[-1]["body"]["vlan"], "mesh")
         self.assertEqual(len(self.server.recorded[-1]["body"]["volumes"]), 1)
+        sent_policy = self.server.recorded[-1]["body"]["network_policy"]
+        self.assertEqual(len(sent_policy["ssh_rules"]), 1)
+        sent_ssh = sent_policy["ssh_rules"][0]
+        self.assertEqual(sent_ssh["id"], "ssh-github")
+        self.assertEqual(sent_ssh["host_alias"], "ssh.internal")
+        self.assertEqual(sent_ssh["listen_port"], 22)
+        self.assertEqual(sent_ssh["upstream_host"], "github.com")
+        self.assertEqual(sent_ssh["upstream_port"], 22)
+        self.assertEqual(sent_ssh["upstream_user"], "git")
+        self.assertEqual(sent_ssh["credential_value"], "secret:GITHUB_DEPLOY_KEY")
+        self.assertEqual(sent_ssh["dummy_user"], "git")
+        self.assertEqual(
+            sent_ssh["upstream_host_key_sha256"],
+            "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU",
+        )
+        self.assertEqual(sent_ssh["allow_commands"], [])
+        self.assertEqual(sent_ssh["allow_ref_prefixes"], ["refs/heads/feat/"])
+        self.assertEqual(sent_ssh["protected_refs"], ["refs/heads/main", "refs/heads/master"])
+        self.assertTrue(sent_ssh["require_approval_on_protected"])
+        self.assertTrue(sent_ssh["require_approval_on_delete"])
+        self.assertFalse(sent_ssh["require_approval_on_unknown_cmd"])
+        self.assertEqual(sent_ssh["approval_timeout_secs"], 300)
+        self.assertEqual(sent_ssh["approval_hibernate_after_secs"], 60)
+        self.assertEqual(sent_ssh["approval_webhook_url"], "")
+        roundtrip_policy = NetworkPolicy.from_dict(sent_policy)
+        self.assertEqual(len(roundtrip_policy.ssh_rules), 1)
+        self.assertEqual(roundtrip_policy.ssh_rules[0].to_dict(), sent_ssh)
+        self.assertEqual(
+            roundtrip_policy.credentials[0].path_prefix, "/acme.billing.v1.BillingService/"
+        )
+        self.assertEqual(
+            roundtrip_policy.approvals[1].path_prefix,
+            "/acme.billing.v1.BillingService/CreateCharge",
+        )
 
         # Approval wake telemetry + WS ticket + recover + metrics
         resolved = self.client.resolve_approval("sbx-1", "apr-1", approved=True)
