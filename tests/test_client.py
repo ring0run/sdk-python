@@ -156,37 +156,37 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
             return self._send_json(
                 200,
                 {
-                    "current_plan": "free",
+                    "current_plan": "indie",
                     "plans": [
                         {
-                            "id": "free",
-                            "name": "Free",
-                            "monthly_price_usd": 0.0,
-                            "included_credits_usd": 5.0,
-                            "credits_recurring": False,
-                            "max_concurrent_sandboxes": 3,
-                            "max_stored_sandboxes": 5,
-                            "max_active_vcpus": 4,
-                            "max_active_ram_mib": 8192,
-                            "max_size": "default",
+                            "id": "indie",
+                            "name": "Indie",
+                            "monthly_price_usd": 20,
+                            "included_credits_usd": 20,
+                            "credits_recurring": True,
+                            "max_concurrent_sandboxes": 16,
+                            "max_stored_sandboxes": 50,
+                            "max_active_vcpus": 16,
+                            "max_active_ram_mib": 32768,
+                            "max_size": "large",
                             "allow_xlarge": False,
-                            "allowed_sizes": ["micro", "small", "default"],
-                            "max_manual_snapshots": 3,
-                            "max_snapshot_storage_mib": 15360,
-                            "max_volumes": 1,
-                            "max_volume_size_gib": 10,
-                            "max_volume_total_gib": 10,
-                            "max_rewind_checkpoints": 4,
-                            "max_forensic_storage_mib": 10240,
-                            "max_debug_artifacts": 2,
-                            "max_debug_artifact_ttl_hours": 24,
-                            "max_vcr_cassettes": 25,
-                            "max_vcr_storage_mib": 250,
-                            "max_custom_templates": 2,
-                            "max_custom_warm_pool_vms": 0,
-                            "max_sleeping_storage_mib": 25600,
-                            "audit_retention_days": 7,
-                            "idle_cleanup_days": 14,
+                            "allowed_sizes": ["micro", "small", "default", "large"],
+                            "max_manual_snapshots": 15,
+                            "max_snapshot_storage_mib": 61440,
+                            "max_volumes": 3,
+                            "max_volume_size_gib": 60,
+                            "max_volume_total_gib": 60,
+                            "max_rewind_checkpoints": 16,
+                            "max_forensic_storage_mib": 51200,
+                            "max_debug_artifacts": 10,
+                            "max_debug_artifact_ttl_hours": 72,
+                            "max_vcr_cassettes": 250,
+                            "max_vcr_storage_mib": 2048,
+                            "max_custom_templates": 10,
+                            "max_custom_warm_pool_vms": 1,
+                            "max_sleeping_storage_mib": 512000,
+                            "audit_retention_days": 30,
+                            "idle_cleanup_days": None,
                             "shared_slack_support": False,
                         }
                     ],
@@ -1202,7 +1202,7 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertIs(typing.get_type_hints(ScreenshotResult.image_bytes)["return"], bytes)
 
     def test_console_overview_paid_plan_null_free_tier_limit(self) -> None:
-        # Paid plans have no weekly free-tier cap; the API sends an explicit null.
+        # Paid plans have no weekly cap; the API sends an explicit null.
         overview = ConsoleOverview.from_dict(
             {
                 "org": {"id": "org-pro", "plan": "pro"},
@@ -1261,41 +1261,43 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
             return self._send_json(
                 200, {"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "r0-ed25519-py", "x": "abc"}]}
             )
+        if method == "POST" and p == "/api/v1/demo":
+            return self._send_json(200, {"console_url": "https://ring0.run/console", "max_seconds": 900, "idle_seconds": 300, "interval_seconds": 86400})
         if method == "GET" and p == "/api/v1/billing/plans":
             return self._send_json(
                 200,
                 {
-                    "current_plan": "free",
+                    "current_plan": "indie",
                     "plans": [
                         {
-                            "id": "free",
-                            "name": "Free",
-                            "monthly_price_usd": 0.0,
-                            "included_credits_usd": 5.0,
-                            "credits_recurring": False,
-                            "max_concurrent_sandboxes": 3,
-                            "max_stored_sandboxes": 5,
-                            "max_active_vcpus": 4,
-                            "max_active_ram_mib": 8192,
-                            "max_size": "default",
+                            "id": "indie",
+                            "name": "Indie",
+                            "monthly_price_usd": 20,
+                            "included_credits_usd": 20,
+                            "credits_recurring": True,
+                            "max_concurrent_sandboxes": 16,
+                            "max_stored_sandboxes": 50,
+                            "max_active_vcpus": 16,
+                            "max_active_ram_mib": 32768,
+                            "max_size": "large",
                             "allow_xlarge": False,
-                            "allowed_sizes": ["micro", "small", "default"],
-                            "max_manual_snapshots": 3,
-                            "max_snapshot_storage_mib": 15360,
-                            "max_volumes": 1,
-                            "max_volume_size_gib": 10,
-                            "max_volume_total_gib": 10,
-                            "max_rewind_checkpoints": 4,
-                            "max_forensic_storage_mib": 10240,
-                            "max_debug_artifacts": 2,
-                            "max_debug_artifact_ttl_hours": 24,
-                            "max_vcr_cassettes": 25,
-                            "max_vcr_storage_mib": 250,
-                            "max_custom_templates": 2,
-                            "max_custom_warm_pool_vms": 0,
-                            "max_sleeping_storage_mib": 25600,
-                            "audit_retention_days": 7,
-                            "idle_cleanup_days": 14,
+                            "allowed_sizes": ["micro", "small", "default", "large"],
+                            "max_manual_snapshots": 15,
+                            "max_snapshot_storage_mib": 61440,
+                            "max_volumes": 3,
+                            "max_volume_size_gib": 60,
+                            "max_volume_total_gib": 60,
+                            "max_rewind_checkpoints": 16,
+                            "max_forensic_storage_mib": 51200,
+                            "max_debug_artifacts": 10,
+                            "max_debug_artifact_ttl_hours": 72,
+                            "max_vcr_cassettes": 250,
+                            "max_vcr_storage_mib": 2048,
+                            "max_custom_templates": 10,
+                            "max_custom_warm_pool_vms": 1,
+                            "max_sleeping_storage_mib": 512000,
+                            "audit_retention_days": 30,
+                            "idle_cleanup_days": None,
                             "shared_slack_support": False,
                         }
                     ],
@@ -1949,16 +1951,17 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(self.client.list_github_actions_integrations(), [])
         self.assertEqual(self.client.list_all_gha_jobs(limit=10, offset=0), [])
         self.assertEqual(self.client.get_gha_job_detail("job-1")["status"], "completed")
+        self.assertEqual(self.client.get_demo_info()["max_seconds"], 900)
         plans = self.client.get_billing_plans()
-        self.assertEqual(plans.current_plan, "free")
-        self.assertEqual(plans.plans[0].included_credits_usd, 5.0)
-        self.assertEqual(plans.plans[0].max_stored_sandboxes, 5)
-        self.assertEqual(plans.plans[0].max_active_vcpus, 4)
-        self.assertEqual(plans.plans[0].max_volume_total_gib, 10)
-        self.assertEqual(plans.plans[0].max_forensic_storage_mib, 10240)
-        self.assertEqual(plans.plans[0].max_debug_artifacts, 2)
-        self.assertEqual(plans.plans[0].max_vcr_cassettes, 25)
-        self.assertEqual(plans.plans[0].max_sleeping_storage_mib, 25600)
+        self.assertEqual(plans.current_plan, "indie")
+        self.assertEqual(plans.plans[0].included_credits_usd, 20)
+        self.assertEqual(plans.plans[0].max_stored_sandboxes, 50)
+        self.assertEqual(plans.plans[0].max_active_vcpus, 16)
+        self.assertEqual(plans.plans[0].max_volume_total_gib, 60)
+        self.assertEqual(plans.plans[0].max_forensic_storage_mib, 51200)
+        self.assertEqual(plans.plans[0].max_debug_artifacts, 10)
+        self.assertEqual(plans.plans[0].max_vcr_cassettes, 250)
+        self.assertEqual(plans.plans[0].max_sleeping_storage_mib, 512000)
         self.assertFalse(plans.plans[0].shared_slack_support)
         bal = self.client.get_balance()
         self.assertEqual(bal.plan_tier, "indie")
@@ -2074,8 +2077,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                158,
-                f"expected 158 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                159,
+                f"expected 159 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,

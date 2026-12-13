@@ -1870,6 +1870,7 @@ class NodeInfo:
     hibernated_sandboxes: int
     grpc_endpoint: str
     warm_pool_ready: int = 0
+    demo_running_sandboxes: int = 0
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> NodeInfo:
@@ -1885,6 +1886,7 @@ class NodeInfo:
             hibernated_sandboxes=int(data.get("hibernated_sandboxes", 0)),
             grpc_endpoint=str(data.get("grpc_endpoint", "")),
             warm_pool_ready=int(data.get("warm_pool_ready", 0)),
+            demo_running_sandboxes=int(data.get("demo_running_sandboxes", 0)),
         )
 
 

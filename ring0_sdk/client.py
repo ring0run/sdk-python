@@ -328,6 +328,10 @@ class Ring0Client:
         data = self._request("GET", "/console/overview")
         return ConsoleOverview.from_dict(data)
 
+    def get_demo_info(self) -> dict[str, Any]:
+        """POST /api/v1/demo returns information only. Use the Console to run a demo."""
+        return self._request("POST", "/demo", body={"action": "info"})
+
     def get_billing_plans(self) -> BillingPlansResult:
         """GET /api/v1/billing/plans (unauthenticated)."""
         data = self._request("GET", "/billing/plans", auth=False)
@@ -1918,6 +1922,8 @@ class Ring0Client:
         cancel_url: str | None = None,
     ) -> BillingSessionUrlResult:
         """POST /api/v1/billing/checkout."""
+        if plan is not None and plan not in ("indie", "pro", "scale"):
+            raise ValueError("Choose indie, pro or scale.")
         payload: dict[str, Any] = {}
         if plan is not None:
             payload["plan"] = plan
