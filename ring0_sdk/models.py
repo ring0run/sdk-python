@@ -1122,6 +1122,7 @@ class Sandbox:
     rewind_buffer_size: int = 0
     auto_checkpoint_on_exec: bool = False
     doom_loop_status: DoomLoopStatus | None = None
+    deletion_protection: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Sandbox:
@@ -1156,6 +1157,7 @@ class Sandbox:
             rewind_buffer_size=int(data.get("rewind_buffer_size", 0) or 0),
             auto_checkpoint_on_exec=bool(data.get("auto_checkpoint_on_exec", False)),
             doom_loop_status=dl_status,
+            deletion_protection=bool(data.get("deletion_protection", False)),
             last_state_change_unix=int(data.get("last_state_change_unix", 0)),
             created_at=str(data.get("created_at", "")),
         )
@@ -2570,6 +2572,91 @@ class ReceiptJwks:
 
 
 @dataclass(slots=True)
+class ReceiptProcedureMetadata:
+    procedure_id: str
+    procedure_slug: str
+    revision: int
+    invocation_id: str
+    phase: str
+    manifest_sha256: str = ""
+    artifact_sha256: str | None = None
+    input_sha256: str | None = None
+    plan_hash: str | None = None
+    idempotency_key: str | None = None
+    authority_grant_id: str | None = None
+    authority_source_id: str | None = None
+    authority_source_version: int | None = None
+    authority_facts_commitment: str | None = None
+    authority_operation_sha256: str | None = None
+    authority_attempt_epoch: int | None = None
+    authority_dispatch_status: str | None = None
+    authority_upstream_status: int | None = None
+    authority_request_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "procedure_id": self.procedure_id,
+            "procedure_slug": self.procedure_slug,
+            "revision": int(self.revision),
+            "invocation_id": self.invocation_id,
+            "phase": self.phase,
+        }
+        if self.manifest_sha256:
+            out["manifest_sha256"] = self.manifest_sha256
+        if self.artifact_sha256 is not None:
+            out["artifact_sha256"] = self.artifact_sha256
+        if self.input_sha256 is not None:
+            out["input_sha256"] = self.input_sha256
+        if self.plan_hash is not None:
+            out["plan_hash"] = self.plan_hash
+        if self.idempotency_key is not None:
+            out["idempotency_key"] = self.idempotency_key
+        if self.authority_grant_id is not None:
+            out["authority_grant_id"] = self.authority_grant_id
+        if self.authority_source_id is not None:
+            out["authority_source_id"] = self.authority_source_id
+        if self.authority_source_version is not None:
+            out["authority_source_version"] = int(self.authority_source_version)
+        if self.authority_facts_commitment is not None:
+            out["authority_facts_commitment"] = self.authority_facts_commitment
+        if self.authority_operation_sha256 is not None:
+            out["authority_operation_sha256"] = self.authority_operation_sha256
+        if self.authority_attempt_epoch is not None:
+            out["authority_attempt_epoch"] = int(self.authority_attempt_epoch)
+        if self.authority_dispatch_status is not None:
+            out["authority_dispatch_status"] = self.authority_dispatch_status
+        if self.authority_upstream_status is not None:
+            out["authority_upstream_status"] = int(self.authority_upstream_status)
+        if self.authority_request_sha256 is not None:
+            out["authority_request_sha256"] = self.authority_request_sha256
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReceiptProcedureMetadata:
+        return cls(
+            procedure_id=str(data.get("procedure_id") or ""),
+            procedure_slug=str(data.get("procedure_slug") or ""),
+            revision=_as_int(data.get("revision"), 0),
+            invocation_id=str(data.get("invocation_id") or ""),
+            phase=str(data.get("phase") or ""),
+            manifest_sha256=str(data.get("manifest_sha256") or ""),
+            artifact_sha256=data.get("artifact_sha256"),
+            input_sha256=data.get("input_sha256"),
+            plan_hash=data.get("plan_hash"),
+            idempotency_key=data.get("idempotency_key"),
+            authority_grant_id=data.get("authority_grant_id"),
+            authority_source_id=data.get("authority_source_id"),
+            authority_source_version=_opt_int(data.get("authority_source_version")),
+            authority_facts_commitment=data.get("authority_facts_commitment"),
+            authority_operation_sha256=data.get("authority_operation_sha256"),
+            authority_attempt_epoch=_opt_int(data.get("authority_attempt_epoch")),
+            authority_dispatch_status=data.get("authority_dispatch_status"),
+            authority_upstream_status=_opt_int(data.get("authority_upstream_status")),
+            authority_request_sha256=data.get("authority_request_sha256"),
+        )
+
+
+@dataclass(slots=True)
 class SignedExecutionReceipt:
     id: str
     org_id: str
@@ -2615,6 +2702,13 @@ class SignedExecutionReceipt:
         raw = self.receipt.get("llm_cache_read_tokens")
         return int(raw) if raw is not None else None
 
+    @property
+    def procedure(self) -> ReceiptProcedureMetadata | None:
+        raw = self.receipt.get("procedure")
+        if isinstance(raw, Mapping):
+            return ReceiptProcedureMetadata.from_dict(raw)
+        return None
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SignedExecutionReceipt:
         return cls(
@@ -2656,6 +2750,13 @@ class VerifyReceiptResult:
     def llm_cache_read_tokens(self) -> int | None:
         raw = self.receipt.get("llm_cache_read_tokens")
         return int(raw) if raw is not None else None
+
+    @property
+    def procedure(self) -> ReceiptProcedureMetadata | None:
+        raw = self.receipt.get("procedure")
+        if isinstance(raw, Mapping):
+            return ReceiptProcedureMetadata.from_dict(raw)
+        return None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> VerifyReceiptResult:
@@ -3737,4 +3838,1671 @@ class EvalRunRecord:
             created_at=str(data.get("created_at") or ""),
             updated_at=str(data.get("updated_at") or ""),
             finished_at=data.get("finished_at"),
+        )
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    return int(value)
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    return int(value)
+
+
+@dataclass(slots=True)
+class ProcedureCapability:
+    kind: str
+    domain: str
+    methods: list[str] = field(default_factory=list)
+    path_prefix: str = ""
+    secret_ref: str | None = None
+    header_name: str | None = None
+    header_prefix: str | None = None
+    target_name: str | None = None
+    description: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "kind": self.kind,
+            "domain": self.domain,
+            "methods": list(self.methods),
+            "path_prefix": self.path_prefix,
+        }
+        if self.secret_ref is not None:
+            out["secret_ref"] = self.secret_ref
+        if self.header_name is not None:
+            out["header_name"] = self.header_name
+        if self.header_prefix is not None:
+            out["header_prefix"] = self.header_prefix
+        if self.target_name is not None:
+            out["target_name"] = self.target_name
+        if self.description is not None:
+            out["description"] = self.description
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureCapability:
+        raw_methods = data.get("methods")
+        if isinstance(raw_methods, list):
+            methods = [str(m) for m in raw_methods]
+        elif data.get("method"):
+            methods = [str(data["method"])]
+        else:
+            methods = []
+        return cls(
+            kind=str(data.get("kind") or "read"),
+            domain=str(data.get("domain") or ""),
+            methods=methods,
+            path_prefix=str(data.get("path_prefix") or ""),
+            secret_ref=data.get("secret_ref"),
+            header_name=data.get("header_name"),
+            header_prefix=data.get("header_prefix"),
+            target_name=data.get("target_name"),
+            description=data.get("description"),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureHttpMock:
+    method: str
+    domain: str
+    path_prefix: str = ""
+    status_code: int = 200
+    body: Any = None
+    phase: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "method": self.method,
+            "domain": self.domain,
+            "path_prefix": self.path_prefix,
+            "status_code": int(self.status_code),
+            "body": self.body,
+        }
+        if self.phase is not None:
+            out["phase"] = self.phase
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureHttpMock:
+        return cls(
+            method=str(data.get("method") or "GET"),
+            domain=str(data.get("domain") or ""),
+            path_prefix=str(data.get("path_prefix") or ""),
+            status_code=_as_int(data.get("status_code"), 200),
+            body=data.get("body"),
+            phase=data.get("phase"),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityFixtureGrant:
+    source_id: str | None = None
+    source_slug: str | None = None
+    event_type: str | None = None
+    facts: dict[str, Any] = field(default_factory=dict)
+    expires_at: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"facts": dict(self.facts)}
+        if self.source_id is not None:
+            out["source_id"] = self.source_id
+        if self.source_slug is not None:
+            out["source_slug"] = self.source_slug
+        if self.event_type is not None:
+            out["event_type"] = self.event_type
+        if self.expires_at is not None:
+            out["expires_at"] = int(self.expires_at)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityFixtureGrant:
+        raw_facts = data.get("facts")
+        return cls(
+            source_id=data.get("source_id"),
+            source_slug=data.get("source_slug"),
+            event_type=data.get("event_type"),
+            facts=dict(raw_facts) if isinstance(raw_facts, Mapping) else {},
+            expires_at=_opt_int(data.get("expires_at")),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureFixture:
+    name: str
+    input: dict[str, Any] = field(default_factory=dict)
+    kind: str = "golden"
+    expected_status: str | None = None
+    expected_decision: str | None = None
+    http_mocks: list[ProcedureHttpMock] = field(default_factory=list)
+    authority_grant: AuthorityFixtureGrant | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "kind": self.kind,
+            "input": dict(self.input),
+            "http_mocks": [
+                m.to_dict() if isinstance(m, ProcedureHttpMock) else dict(m)
+                for m in self.http_mocks
+            ],
+        }
+        if self.expected_status is not None:
+            out["expected_status"] = self.expected_status
+        if self.expected_decision is not None:
+            out["expected_decision"] = self.expected_decision
+        if self.authority_grant is not None:
+            out["authority_grant"] = (
+                self.authority_grant.to_dict()
+                if isinstance(self.authority_grant, AuthorityFixtureGrant)
+                else dict(self.authority_grant)
+            )
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureFixture:
+        raw_input = data.get("input")
+        raw_grant = data.get("authority_grant")
+        return cls(
+            name=str(data.get("name") or ""),
+            kind=str(data.get("kind") or "golden"),
+            input=dict(raw_input) if isinstance(raw_input, Mapping) else {},
+            expected_status=data.get("expected_status"),
+            expected_decision=data.get("expected_decision"),
+            http_mocks=[
+                ProcedureHttpMock.from_dict(m)
+                for m in (data.get("http_mocks") or [])
+                if isinstance(m, Mapping)
+            ],
+            authority_grant=(
+                AuthorityFixtureGrant.from_dict(raw_grant)
+                if isinstance(raw_grant, Mapping)
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class ProcedurePolicy:
+    auto_approve_max: int | None = None
+    policy_field: str | None = None
+    daily_value_cap: int | None = None
+    max_pending_approvals: int | None = None
+    rate_limit_per_hour: int | None = None
+    concurrency_limit: int | None = None
+    concurrency_key: str | None = None
+    max_phase_duration_secs: int | None = None
+    approval_timeout_secs: int | None = None
+    require_approval_always: bool = False
+    allowed_caller_key_ids: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "require_approval_always": bool(self.require_approval_always),
+            "allowed_caller_key_ids": list(self.allowed_caller_key_ids),
+        }
+        if self.auto_approve_max is not None:
+            out["auto_approve_max"] = int(self.auto_approve_max)
+        if self.policy_field is not None:
+            out["policy_field"] = self.policy_field
+        if self.daily_value_cap is not None:
+            out["daily_value_cap"] = int(self.daily_value_cap)
+        if self.max_pending_approvals is not None:
+            out["max_pending_approvals"] = int(self.max_pending_approvals)
+        if self.rate_limit_per_hour is not None:
+            out["rate_limit_per_hour"] = int(self.rate_limit_per_hour)
+        if self.concurrency_limit is not None:
+            out["concurrency_limit"] = int(self.concurrency_limit)
+        if self.concurrency_key is not None:
+            out["concurrency_key"] = self.concurrency_key
+        if self.max_phase_duration_secs is not None:
+            out["max_phase_duration_secs"] = int(self.max_phase_duration_secs)
+        if self.approval_timeout_secs is not None:
+            out["approval_timeout_secs"] = int(self.approval_timeout_secs)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedurePolicy:
+        return cls(
+            auto_approve_max=_opt_int(data.get("auto_approve_max")),
+            policy_field=data.get("policy_field"),
+            daily_value_cap=_opt_int(data.get("daily_value_cap")),
+            max_pending_approvals=_opt_int(data.get("max_pending_approvals")),
+            rate_limit_per_hour=_opt_int(data.get("rate_limit_per_hour")),
+            concurrency_limit=_opt_int(data.get("concurrency_limit")),
+            concurrency_key=data.get("concurrency_key"),
+            max_phase_duration_secs=_opt_int(data.get("max_phase_duration_secs")),
+            approval_timeout_secs=_opt_int(data.get("approval_timeout_secs")),
+            require_approval_always=bool(data.get("require_approval_always", False)),
+            allowed_caller_key_ids=[str(k) for k in (data.get("allowed_caller_key_ids") or [])],
+        )
+
+
+@dataclass(slots=True)
+class ProcedurePinnedTest:
+    name: str
+    input: dict[str, Any] = field(default_factory=dict)
+    expected_status: str = ""
+    id: str | None = None
+    expected_decision: str | None = None
+    simulate_decision: str | None = None
+    simulate_drift: bool = False
+    created_at: int | None = None
+    created_by: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "input": dict(self.input),
+            "expected_status": self.expected_status,
+            "simulate_drift": bool(self.simulate_drift),
+        }
+        if self.id is not None:
+            out["id"] = self.id
+        if self.expected_decision is not None:
+            out["expected_decision"] = self.expected_decision
+        if self.simulate_decision is not None:
+            out["simulate_decision"] = self.simulate_decision
+        if self.created_at is not None:
+            out["created_at"] = int(self.created_at)
+        if self.created_by is not None:
+            out["created_by"] = self.created_by
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedurePinnedTest:
+        raw_input = data.get("input")
+        return cls(
+            id=data.get("id"),
+            name=str(data.get("name") or ""),
+            input=dict(raw_input) if isinstance(raw_input, Mapping) else {},
+            expected_status=str(data.get("expected_status") or ""),
+            expected_decision=data.get("expected_decision"),
+            simulate_decision=data.get("simulate_decision"),
+            simulate_drift=bool(data.get("simulate_drift", False)),
+            created_at=_opt_int(data.get("created_at")),
+            created_by=data.get("created_by"),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureSingleSimResult:
+    name: str
+    category: str
+    passed: bool
+    status: str
+    plan: dict[str, Any] | None = None
+    output: dict[str, Any] | None = None
+    error: str | None = None
+    traces: list[dict[str, Any]] = field(default_factory=list)
+    host_verified_facts: list[Any] = field(default_factory=list)
+    untrusted_claims: list[Any] = field(default_factory=list)
+    effects: list[dict[str, Any]] = field(default_factory=list)
+    duration_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "category": self.category,
+            "passed": bool(self.passed),
+            "status": self.status,
+            "plan": dict(self.plan) if isinstance(self.plan, Mapping) else self.plan,
+            "output": dict(self.output) if isinstance(self.output, Mapping) else self.output,
+            "error": self.error,
+            "traces": [dict(t) if isinstance(t, Mapping) else t for t in self.traces],
+            "host_verified_facts": list(self.host_verified_facts),
+            "untrusted_claims": list(self.untrusted_claims),
+            "effects": [dict(e) if isinstance(e, Mapping) else e for e in self.effects],
+            "duration_ms": int(self.duration_ms),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureSingleSimResult:
+        raw_plan = data.get("plan")
+        raw_output = data.get("output")
+        return cls(
+            name=str(data.get("name") or ""),
+            category=str(data.get("category") or ""),
+            passed=bool(data.get("passed", False)),
+            status=str(data.get("status") or ""),
+            plan=dict(raw_plan) if isinstance(raw_plan, Mapping) else None,
+            output=dict(raw_output) if isinstance(raw_output, Mapping) else None,
+            error=data.get("error"),
+            traces=[
+                dict(t) if isinstance(t, Mapping) else {"value": t}
+                for t in (data.get("traces") or [])
+            ],
+            host_verified_facts=list(data.get("host_verified_facts") or []),
+            untrusted_claims=list(data.get("untrusted_claims") or []),
+            effects=[
+                dict(e) if isinstance(e, Mapping) else {"value": e}
+                for e in (data.get("effects") or [])
+            ],
+            duration_ms=_as_int(data.get("duration_ms"), 0),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureSimulationReport:
+    passed: bool
+    build_ok: bool
+    static_checks_ok: bool
+    static_issues: list[Any] = field(default_factory=list)
+    golden_passed: int = 0
+    golden_total: int = 0
+    adversarial_passed: int = 0
+    adversarial_total: int = 0
+    approval_branches_passed: int = 0
+    approval_branches_total: int = 0
+    pinned_passed: int = 0
+    pinned_total: int = 0
+    observed_capabilities: list[ProcedureCapability] = field(default_factory=list)
+    untested_capabilities: list[Any] = field(default_factory=list)
+    cases: list[ProcedureSingleSimResult] = field(default_factory=list)
+    behavioral_diff: list[Any] = field(default_factory=list)
+    simulated_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": bool(self.passed),
+            "build_ok": bool(self.build_ok),
+            "static_checks_ok": bool(self.static_checks_ok),
+            "static_issues": list(self.static_issues),
+            "golden_passed": int(self.golden_passed),
+            "golden_total": int(self.golden_total),
+            "adversarial_passed": int(self.adversarial_passed),
+            "adversarial_total": int(self.adversarial_total),
+            "approval_branches_passed": int(self.approval_branches_passed),
+            "approval_branches_total": int(self.approval_branches_total),
+            "pinned_passed": int(self.pinned_passed),
+            "pinned_total": int(self.pinned_total),
+            "observed_capabilities": [
+                c.to_dict() if isinstance(c, ProcedureCapability) else c
+                for c in self.observed_capabilities
+            ],
+            "untested_capabilities": [
+                c.to_dict() if isinstance(c, ProcedureCapability) else c
+                for c in self.untested_capabilities
+            ],
+            "cases": [
+                c.to_dict() if isinstance(c, ProcedureSingleSimResult) else c
+                for c in self.cases
+            ],
+            "behavioral_diff": list(self.behavioral_diff),
+            "simulated_at": int(self.simulated_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureSimulationReport:
+        return cls(
+            passed=bool(data.get("passed", False)),
+            build_ok=bool(data.get("build_ok", False)),
+            static_checks_ok=bool(data.get("static_checks_ok", False)),
+            static_issues=list(data.get("static_issues") or []),
+            golden_passed=_as_int(data.get("golden_passed"), 0),
+            golden_total=_as_int(data.get("golden_total"), 0),
+            adversarial_passed=_as_int(data.get("adversarial_passed"), 0),
+            adversarial_total=_as_int(data.get("adversarial_total"), 0),
+            approval_branches_passed=_as_int(data.get("approval_branches_passed"), 0),
+            approval_branches_total=_as_int(data.get("approval_branches_total"), 0),
+            pinned_passed=_as_int(data.get("pinned_passed"), 0),
+            pinned_total=_as_int(data.get("pinned_total"), 0),
+            observed_capabilities=[
+                ProcedureCapability.from_dict(c)
+                for c in (data.get("observed_capabilities") or [])
+                if isinstance(c, Mapping)
+            ],
+            untested_capabilities=[
+                ProcedureCapability.from_dict(c) if isinstance(c, Mapping) else c
+                for c in (data.get("untested_capabilities") or [])
+            ],
+            cases=[
+                ProcedureSingleSimResult.from_dict(c)
+                for c in (data.get("cases") or [])
+                if isinstance(c, Mapping)
+            ],
+            behavioral_diff=list(data.get("behavioral_diff") or []),
+            simulated_at=_as_int(data.get("simulated_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureRecord:
+    id: str
+    org_id: str
+    slug: str
+    name: str
+    description: str = ""
+    status: str = "draft"
+    active_revision: int | None = None
+    latest_revision: int = 0
+    policy: ProcedurePolicy = field(default_factory=ProcedurePolicy)
+    pinned_tests: list[ProcedurePinnedTest] = field(default_factory=list)
+    invocation_count: int = 0
+    pending_approvals_count: int = 0
+    created_at: int = 0
+    updated_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "org_id": self.org_id,
+            "slug": self.slug,
+            "name": self.name,
+            "description": self.description,
+            "status": self.status,
+            "active_revision": self.active_revision,
+            "latest_revision": int(self.latest_revision),
+            "policy": self.policy.to_dict(),
+            "pinned_tests": [t.to_dict() for t in self.pinned_tests],
+            "invocation_count": int(self.invocation_count),
+            "pending_approvals_count": int(self.pending_approvals_count),
+            "created_at": int(self.created_at),
+            "updated_at": int(self.updated_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureRecord:
+        raw_pol = data.get("policy")
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            slug=str(data.get("slug") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            status=str(data.get("status") or "draft"),
+            active_revision=_opt_int(data.get("active_revision")),
+            latest_revision=_as_int(data.get("latest_revision"), 0),
+            policy=(
+                ProcedurePolicy.from_dict(raw_pol)
+                if isinstance(raw_pol, Mapping)
+                else ProcedurePolicy()
+            ),
+            pinned_tests=[
+                ProcedurePinnedTest.from_dict(t)
+                for t in (data.get("pinned_tests") or [])
+                if isinstance(t, Mapping)
+            ],
+            invocation_count=_as_int(data.get("invocation_count"), 0),
+            pending_approvals_count=_as_int(data.get("pending_approvals_count"), 0),
+            created_at=_as_int(data.get("created_at"), 0),
+            updated_at=_as_int(data.get("updated_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureRevisionRecord:
+    id: str
+    procedure_id: str
+    revision: int
+    status: str = "draft"
+    summary: str = ""
+    source_go: str = ""
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    requested_capabilities: list[ProcedureCapability] = field(default_factory=list)
+    authorized_capabilities: list[ProcedureCapability] = field(default_factory=list)
+    fixtures: list[ProcedureFixture] = field(default_factory=list)
+    authority: ProcedureAuthorityConfig | None = None
+    artifact_sha256: str | None = None
+    manifest_sha256: str | None = None
+    approved_artifact_sha256: str | None = None
+    approved_manifest_sha256: str | None = None
+    simulation: ProcedureSimulationReport | None = None
+    review_note: str | None = None
+    approved_by: str | None = None
+    approved_at: int | None = None
+    created_at: int = 0
+    updated_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "procedure_id": self.procedure_id,
+            "revision": int(self.revision),
+            "status": self.status,
+            "summary": self.summary,
+            "source_go": self.source_go,
+            "input_schema": dict(self.input_schema),
+            "output_schema": dict(self.output_schema),
+            "requested_capabilities": [c.to_dict() for c in self.requested_capabilities],
+            "authorized_capabilities": [c.to_dict() for c in self.authorized_capabilities],
+            "fixtures": [f.to_dict() for f in self.fixtures],
+            "artifact_sha256": self.artifact_sha256,
+            "manifest_sha256": self.manifest_sha256,
+            "simulation": self.simulation.to_dict() if self.simulation is not None else None,
+            "review_note": self.review_note,
+            "approved_by": self.approved_by,
+            "approved_at": self.approved_at,
+            "created_at": int(self.created_at),
+            "updated_at": int(self.updated_at),
+        }
+        if self.authority is not None:
+            out["authority"] = self.authority.to_dict()
+        if self.approved_artifact_sha256 is not None:
+            out["approved_artifact_sha256"] = self.approved_artifact_sha256
+        if self.approved_manifest_sha256 is not None:
+            out["approved_manifest_sha256"] = self.approved_manifest_sha256
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureRevisionRecord:
+        raw_in = data.get("input_schema")
+        raw_out = data.get("output_schema")
+        raw_sim = data.get("simulation")
+        raw_auth = data.get("authority")
+        return cls(
+            id=str(data.get("id") or ""),
+            procedure_id=str(data.get("procedure_id") or ""),
+            revision=_as_int(data.get("revision"), 0),
+            status=str(data.get("status") or "draft"),
+            summary=str(data.get("summary") or ""),
+            source_go=str(data.get("source_go") or ""),
+            input_schema=dict(raw_in) if isinstance(raw_in, Mapping) else {},
+            output_schema=dict(raw_out) if isinstance(raw_out, Mapping) else {},
+            requested_capabilities=[
+                ProcedureCapability.from_dict(c)
+                for c in (data.get("requested_capabilities") or [])
+                if isinstance(c, Mapping)
+            ],
+            authorized_capabilities=[
+                ProcedureCapability.from_dict(c)
+                for c in (data.get("authorized_capabilities") or [])
+                if isinstance(c, Mapping)
+            ],
+            fixtures=[
+                ProcedureFixture.from_dict(f)
+                for f in (data.get("fixtures") or [])
+                if isinstance(f, Mapping)
+            ],
+            authority=(
+                ProcedureAuthorityConfig.from_dict(raw_auth)
+                if isinstance(raw_auth, Mapping)
+                else None
+            ),
+            artifact_sha256=data.get("artifact_sha256"),
+            manifest_sha256=data.get("manifest_sha256"),
+            approved_artifact_sha256=data.get("approved_artifact_sha256"),
+            approved_manifest_sha256=data.get("approved_manifest_sha256"),
+            simulation=(
+                ProcedureSimulationReport.from_dict(raw_sim)
+                if isinstance(raw_sim, Mapping)
+                else None
+            ),
+            review_note=data.get("review_note"),
+            approved_by=data.get("approved_by"),
+            approved_at=_opt_int(data.get("approved_at")),
+            created_at=_as_int(data.get("created_at"), 0),
+            updated_at=_as_int(data.get("updated_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureInvocationRecord:
+    invocation_id: str
+    procedure_id: str
+    procedure_slug: str = ""
+    org_id: str = ""
+    revision: int = 0
+    manifest_sha256: str | None = None
+    caller_key_id: str | None = None
+    idempotency_key: str | None = None
+    input_sha256: str | None = None
+    input: dict[str, Any] = field(default_factory=dict)
+    status: str = ""
+    plan: dict[str, Any] | None = None
+    plan_hash: str | None = None
+    plan_summary: str | None = None
+    policy_fields: dict[str, Any] | None = None
+    approval: dict[str, Any] | None = None
+    effects: list[dict[str, Any]] = field(default_factory=list)
+    outbox: list[dict[str, Any]] = field(default_factory=list)
+    output: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    authority: ProcedureInvocationAuthority | None = None
+    receipt_id: str | None = None
+    plan_duration_ms: int | None = None
+    execute_duration_ms: int | None = None
+    created_at: int = 0
+    updated_at: int = 0
+    completed_at: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "invocation_id": self.invocation_id,
+            "procedure_id": self.procedure_id,
+            "procedure_slug": self.procedure_slug,
+            "org_id": self.org_id,
+            "revision": int(self.revision),
+            "manifest_sha256": self.manifest_sha256,
+            "caller_key_id": self.caller_key_id,
+            "idempotency_key": self.idempotency_key,
+            "input_sha256": self.input_sha256,
+            "input": dict(self.input),
+            "status": self.status,
+            "plan": dict(self.plan) if isinstance(self.plan, Mapping) else self.plan,
+            "plan_hash": self.plan_hash,
+            "plan_summary": self.plan_summary,
+            "policy_fields": (
+                dict(self.policy_fields)
+                if isinstance(self.policy_fields, Mapping)
+                else self.policy_fields
+            ),
+            "approval": dict(self.approval) if isinstance(self.approval, Mapping) else self.approval,
+            "effects": [dict(e) if isinstance(e, Mapping) else e for e in self.effects],
+            "outbox": [dict(o) if isinstance(o, Mapping) else o for o in self.outbox],
+            "output": dict(self.output) if isinstance(self.output, Mapping) else self.output,
+            "error_code": self.error_code,
+            "error_message": self.error_message,
+            "receipt_id": self.receipt_id,
+            "plan_duration_ms": self.plan_duration_ms,
+            "execute_duration_ms": self.execute_duration_ms,
+            "created_at": int(self.created_at),
+            "updated_at": int(self.updated_at),
+            "completed_at": self.completed_at,
+        }
+        if self.authority is not None:
+            out["authority"] = self.authority.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureInvocationRecord:
+        raw_input = data.get("input")
+        raw_plan = data.get("plan")
+        raw_policy_fields = data.get("policy_fields")
+        raw_approval = data.get("approval")
+        raw_output = data.get("output")
+        raw_authority = data.get("authority")
+        return cls(
+            invocation_id=str(data.get("invocation_id") or data.get("id") or ""),
+            procedure_id=str(data.get("procedure_id") or ""),
+            procedure_slug=str(data.get("procedure_slug") or ""),
+            org_id=str(data.get("org_id") or ""),
+            revision=_as_int(data.get("revision"), 0),
+            manifest_sha256=data.get("manifest_sha256"),
+            caller_key_id=data.get("caller_key_id"),
+            idempotency_key=data.get("idempotency_key"),
+            input_sha256=data.get("input_sha256"),
+            input=dict(raw_input) if isinstance(raw_input, Mapping) else {},
+            status=str(data.get("status") or ""),
+            plan=dict(raw_plan) if isinstance(raw_plan, Mapping) else None,
+            plan_hash=data.get("plan_hash"),
+            plan_summary=data.get("plan_summary"),
+            policy_fields=dict(raw_policy_fields) if isinstance(raw_policy_fields, Mapping) else None,
+            approval=dict(raw_approval) if isinstance(raw_approval, Mapping) else None,
+            effects=[
+                dict(e) if isinstance(e, Mapping) else {"value": e}
+                for e in (data.get("effects") or [])
+            ],
+            outbox=[
+                dict(o) if isinstance(o, Mapping) else {"value": o}
+                for o in (data.get("outbox") or [])
+            ],
+            output=dict(raw_output) if isinstance(raw_output, Mapping) else None,
+            error_code=data.get("error_code"),
+            error_message=data.get("error_message"),
+            authority=(
+                ProcedureInvocationAuthority.from_dict(raw_authority)
+                if isinstance(raw_authority, Mapping)
+                else None
+            ),
+            receipt_id=data.get("receipt_id"),
+            plan_duration_ms=_opt_int(data.get("plan_duration_ms")),
+            execute_duration_ms=_opt_int(data.get("execute_duration_ms")),
+            created_at=_as_int(data.get("created_at"), 0),
+            updated_at=_as_int(data.get("updated_at"), 0),
+            completed_at=_opt_int(data.get("completed_at")),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureRevisionResult:
+    procedure: ProcedureRecord
+    revision: ProcedureRevisionRecord
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "procedure": self.procedure.to_dict(),
+            "revision": self.revision.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureRevisionResult:
+        return cls(
+            procedure=ProcedureRecord.from_dict(data.get("procedure") or {}),
+            revision=ProcedureRevisionRecord.from_dict(data.get("revision") or {}),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureSimulationProgress:
+    procedure_id: str
+    slug: str
+    revision: int
+    stage: str
+    message: str
+    completed: int = 0
+    total: int = 0
+    started_at: int = 0
+    updated_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "procedure_id": self.procedure_id,
+            "slug": self.slug,
+            "revision": self.revision,
+            "stage": self.stage,
+            "message": self.message,
+            "completed": self.completed,
+            "total": self.total,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureSimulationProgress:
+        return cls(
+            procedure_id=str(data.get("procedure_id") or ""),
+            slug=str(data.get("slug") or ""),
+            revision=int(data.get("revision") or 0),
+            stage=str(data.get("stage") or ""),
+            message=str(data.get("message") or ""),
+            completed=int(data.get("completed") or 0),
+            total=int(data.get("total") or 0),
+            started_at=int(data.get("started_at") or 0),
+            updated_at=int(data.get("updated_at") or 0),
+        )
+
+
+@dataclass(slots=True)
+class GetProcedureResult:
+    procedure: ProcedureRecord
+    revisions: list[ProcedureRevisionRecord] = field(default_factory=list)
+    active_simulation: ProcedureSimulationProgress | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "procedure": self.procedure.to_dict(),
+            "revisions": [r.to_dict() for r in self.revisions],
+        }
+        if self.active_simulation is not None:
+            out["active_simulation"] = self.active_simulation.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GetProcedureResult:
+        raw_sim = data.get("active_simulation")
+        return cls(
+            procedure=ProcedureRecord.from_dict(data.get("procedure") or {}),
+            revisions=[
+                ProcedureRevisionRecord.from_dict(r)
+                for r in (data.get("revisions") or [])
+                if isinstance(r, Mapping)
+            ],
+            active_simulation=(
+                ProcedureSimulationProgress.from_dict(raw_sim)
+                if isinstance(raw_sim, Mapping)
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class SimulateProcedureResult:
+    procedure: ProcedureRecord
+    revision: ProcedureRevisionRecord
+    simulation: ProcedureSimulationReport
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "procedure": self.procedure.to_dict(),
+            "revision": self.revision.to_dict(),
+            "simulation": self.simulation.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SimulateProcedureResult:
+        return cls(
+            procedure=ProcedureRecord.from_dict(data.get("procedure") or {}),
+            revision=ProcedureRevisionRecord.from_dict(data.get("revision") or {}),
+            simulation=ProcedureSimulationReport.from_dict(data.get("simulation") or {}),
+        )
+
+
+@dataclass(slots=True)
+class SubmitProcedureResult:
+    procedure: ProcedureRecord
+    revision: ProcedureRevisionRecord
+    review_url: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "procedure": self.procedure.to_dict(),
+            "revision": self.revision.to_dict(),
+            "review_url": self.review_url,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SubmitProcedureResult:
+        return cls(
+            procedure=ProcedureRecord.from_dict(data.get("procedure") or {}),
+            revision=ProcedureRevisionRecord.from_dict(data.get("revision") or {}),
+            review_url=str(data.get("review_url") or ""),
+        )
+
+
+@dataclass(slots=True)
+class SaveProcedureTestCaseResult:
+    procedure: ProcedureRecord
+    test_case: ProcedurePinnedTest
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "procedure": self.procedure.to_dict(),
+            "test_case": self.test_case.to_dict(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> SaveProcedureTestCaseResult:
+        return cls(
+            procedure=ProcedureRecord.from_dict(data.get("procedure") or {}),
+            test_case=ProcedurePinnedTest.from_dict(data.get("test_case") or {}),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityFieldBinding:
+    source: str
+    fact: str | None = None
+    plan_pointer: str | None = None
+    literal: Any = None
+    value_type: str | None = None
+    lte_fact: str | None = None
+    eq_fact: str | None = None
+    one_of: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"source": self.source}
+        if self.fact is not None:
+            out["fact"] = self.fact
+        if self.plan_pointer is not None:
+            out["plan_pointer"] = self.plan_pointer
+        if self.literal is not None:
+            out["literal"] = self.literal
+        if self.value_type is not None:
+            out["value_type"] = self.value_type
+        if self.lte_fact is not None:
+            out["lte_fact"] = self.lte_fact
+        if self.eq_fact is not None:
+            out["eq_fact"] = self.eq_fact
+        if self.one_of:
+            out["one_of"] = list(self.one_of)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityFieldBinding:
+        return cls(
+            source=str(data.get("source") or ""),
+            fact=data.get("fact"),
+            plan_pointer=data.get("plan_pointer"),
+            literal=data.get("literal"),
+            value_type=data.get("value_type"),
+            lte_fact=data.get("lte_fact"),
+            eq_fact=data.get("eq_fact"),
+            one_of=[str(v) for v in (data.get("one_of") or [])],
+        )
+
+
+@dataclass(slots=True)
+class AuthorityOperationSpec:
+    connection: str
+    method: str
+    origin: str
+    path_template: str
+    encoding: str
+    fields: dict[str, AuthorityFieldBinding] = field(default_factory=dict)
+    static_headers: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "connection": self.connection,
+            "method": self.method,
+            "origin": self.origin,
+            "path_template": self.path_template,
+            "encoding": self.encoding,
+            "fields": {
+                k: v.to_dict() if isinstance(v, AuthorityFieldBinding) else dict(v)
+                for k, v in self.fields.items()
+            },
+        }
+        if self.static_headers:
+            out["static_headers"] = dict(self.static_headers)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityOperationSpec:
+        raw_fields = data.get("fields")
+        raw_headers = data.get("static_headers")
+        return cls(
+            connection=str(data.get("connection") or ""),
+            method=str(data.get("method") or ""),
+            origin=str(data.get("origin") or ""),
+            path_template=str(data.get("path_template") or ""),
+            encoding=str(data.get("encoding") or ""),
+            fields=(
+                {
+                    str(k): AuthorityFieldBinding.from_dict(v)
+                    for k, v in raw_fields.items()
+                    if isinstance(v, Mapping)
+                }
+                if isinstance(raw_fields, Mapping)
+                else {}
+            ),
+            static_headers=(
+                {str(k): str(v) for k, v in raw_headers.items()}
+                if isinstance(raw_headers, Mapping)
+                else {}
+            ),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureAuthorityConfig:
+    require_grant: bool = False
+    allowed_source_ids: list[str] = field(default_factory=list)
+    waive_human_approval: bool = False
+    operation: AuthorityOperationSpec | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "require_grant": bool(self.require_grant),
+            "allowed_source_ids": list(self.allowed_source_ids),
+            "waive_human_approval": bool(self.waive_human_approval),
+        }
+        if self.operation is not None:
+            out["operation"] = (
+                self.operation.to_dict()
+                if isinstance(self.operation, AuthorityOperationSpec)
+                else dict(self.operation)
+            )
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureAuthorityConfig:
+        raw_op = data.get("operation")
+        return cls(
+            require_grant=bool(data.get("require_grant", False)),
+            allowed_source_ids=[str(s) for s in (data.get("allowed_source_ids") or [])],
+            waive_human_approval=bool(data.get("waive_human_approval", False)),
+            operation=(
+                AuthorityOperationSpec.from_dict(raw_op)
+                if isinstance(raw_op, Mapping)
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class CompiledAuthorityOperationPreview:
+    connection: str
+    method: str
+    origin: str
+    exact_path: str
+    content_type: str
+    body_preview: str
+    operation_sha256: str
+    body_preview_truncated: bool = False
+    body_bytes_len: int | None = None
+    static_headers: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "connection": self.connection,
+            "method": self.method,
+            "origin": self.origin,
+            "exact_path": self.exact_path,
+            "content_type": self.content_type,
+            "body_preview": self.body_preview,
+            "body_preview_truncated": bool(self.body_preview_truncated),
+            "operation_sha256": self.operation_sha256,
+        }
+        if self.body_bytes_len is not None:
+            out["body_bytes_len"] = int(self.body_bytes_len)
+        if self.static_headers:
+            out["static_headers"] = dict(self.static_headers)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CompiledAuthorityOperationPreview:
+        raw_headers = data.get("static_headers")
+        return cls(
+            connection=str(data.get("connection") or ""),
+            method=str(data.get("method") or ""),
+            origin=str(data.get("origin") or ""),
+            exact_path=str(data.get("exact_path") or ""),
+            content_type=str(data.get("content_type") or ""),
+            body_preview=str(data.get("body_preview") or ""),
+            operation_sha256=str(data.get("operation_sha256") or ""),
+            body_preview_truncated=bool(data.get("body_preview_truncated", False)),
+            body_bytes_len=_opt_int(data.get("body_bytes_len")),
+            static_headers=(
+                {str(k): str(v) for k, v in raw_headers.items()}
+                if isinstance(raw_headers, Mapping)
+                else {}
+            ),
+        )
+
+
+@dataclass(slots=True)
+class ProcedureInvocationAuthority:
+    grant_id: str
+    source_id: str
+    source_slug: str = ""
+    source_version: int = 1
+    attempt_epoch: int = 0
+    facts_commitment_sha256: str = ""
+    operation_sha256: str | None = None
+    operation_preview: CompiledAuthorityOperationPreview | None = None
+    dispatch_status: str | None = None
+    upstream_status: int | None = None
+    request_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "grant_id": self.grant_id,
+            "source_id": self.source_id,
+            "source_slug": self.source_slug,
+            "source_version": int(self.source_version),
+            "attempt_epoch": int(self.attempt_epoch),
+            "facts_commitment_sha256": self.facts_commitment_sha256,
+        }
+        if self.operation_sha256 is not None:
+            out["operation_sha256"] = self.operation_sha256
+        if self.operation_preview is not None:
+            out["operation_preview"] = self.operation_preview.to_dict()
+        if self.dispatch_status is not None:
+            out["dispatch_status"] = self.dispatch_status
+        if self.upstream_status is not None:
+            out["upstream_status"] = int(self.upstream_status)
+        if self.request_sha256 is not None:
+            out["request_sha256"] = self.request_sha256
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ProcedureInvocationAuthority:
+        raw_preview = data.get("operation_preview")
+        return cls(
+            grant_id=str(data.get("grant_id") or ""),
+            source_id=str(data.get("source_id") or ""),
+            source_slug=str(data.get("source_slug") or ""),
+            source_version=_as_int(data.get("source_version"), 1),
+            attempt_epoch=_as_int(data.get("attempt_epoch"), 0),
+            facts_commitment_sha256=str(data.get("facts_commitment_sha256") or ""),
+            operation_sha256=data.get("operation_sha256"),
+            operation_preview=(
+                CompiledAuthorityOperationPreview.from_dict(raw_preview)
+                if isinstance(raw_preview, Mapping)
+                else None
+            ),
+            dispatch_status=data.get("dispatch_status"),
+            upstream_status=_opt_int(data.get("upstream_status")),
+            request_sha256=data.get("request_sha256"),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityPinnedProcedure:
+    procedure_id: str
+    manifest_sha256: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"procedure_id": self.procedure_id}
+        if self.manifest_sha256 is not None:
+            out["manifest_sha256"] = self.manifest_sha256
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityPinnedProcedure:
+        return cls(
+            procedure_id=str(data.get("procedure_id") or ""),
+            manifest_sha256=data.get("manifest_sha256"),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityFactExtractor:
+    name: str
+    pointer: str
+    value_type: str
+    required: bool = True
+    string_format: str | None = None
+    allowed_values: list[str] = field(default_factory=list)
+    max_len: int | None = None
+    min_int: int | None = None
+    max_int: int | None = None
+    agent_visible: bool = False
+    guest_visible: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "name": self.name,
+            "pointer": self.pointer,
+            "value_type": self.value_type,
+            "required": bool(self.required),
+            "agent_visible": bool(self.agent_visible),
+            "guest_visible": bool(self.guest_visible),
+        }
+        if self.string_format is not None:
+            out["string_format"] = self.string_format
+        if self.allowed_values:
+            out["allowed_values"] = list(self.allowed_values)
+        if self.max_len is not None:
+            out["max_len"] = int(self.max_len)
+        if self.min_int is not None:
+            out["min_int"] = int(self.min_int)
+        if self.max_int is not None:
+            out["max_int"] = int(self.max_int)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityFactExtractor:
+        return cls(
+            name=str(data.get("name") or ""),
+            pointer=str(data.get("pointer") or ""),
+            value_type=str(data.get("value_type") or ""),
+            required=bool(data.get("required", True)),
+            string_format=data.get("string_format"),
+            allowed_values=[str(v) for v in (data.get("allowed_values") or [])],
+            max_len=_opt_int(data.get("max_len")),
+            min_int=_opt_int(data.get("min_int")),
+            max_int=_opt_int(data.get("max_int")),
+            agent_visible=bool(data.get("agent_visible", False)),
+            guest_visible=bool(data.get("guest_visible", True)),
+        )
+
+
+@dataclass(slots=True)
+class AuthoritySourceView:
+    id: str
+    org_id: str
+    slug: str
+    name: str
+    description: str = ""
+    status: str = "active"
+    version: int = 1
+    ingest_mode: str = "standard_webhooks"
+    ingest_url: str | None = None
+    authority_namespace: str = ""
+    allowed_procedures: list[AuthorityPinnedProcedure] = field(default_factory=list)
+    event_type_field: str | None = None
+    allowed_event_types: list[str] = field(default_factory=list)
+    event_id_pointer: str = ""
+    business_operation_id_pointer: str = ""
+    facts_schema: list[AuthorityFactExtractor] = field(default_factory=list)
+    default_ttl_secs: int = 3600
+    max_mints_per_hour: int = 500
+    max_active_grants: int = 1000
+    has_signing_secret: bool = False
+    previous_secret_expires_at: int | None = None
+    signing_secret: str | None = None
+    created_at: int = 0
+    updated_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "org_id": self.org_id,
+            "slug": self.slug,
+            "name": self.name,
+            "description": self.description,
+            "status": self.status,
+            "version": int(self.version),
+            "ingest_mode": self.ingest_mode,
+            "ingest_url": self.ingest_url,
+            "authority_namespace": self.authority_namespace,
+            "allowed_procedures": [p.to_dict() for p in self.allowed_procedures],
+            "event_type_field": self.event_type_field,
+            "allowed_event_types": list(self.allowed_event_types),
+            "event_id_pointer": self.event_id_pointer,
+            "business_operation_id_pointer": self.business_operation_id_pointer,
+            "facts_schema": [f.to_dict() for f in self.facts_schema],
+            "default_ttl_secs": int(self.default_ttl_secs),
+            "max_mints_per_hour": int(self.max_mints_per_hour),
+            "max_active_grants": int(self.max_active_grants),
+            "has_signing_secret": bool(self.has_signing_secret),
+            "previous_secret_expires_at": self.previous_secret_expires_at,
+            "created_at": int(self.created_at),
+            "updated_at": int(self.updated_at),
+        }
+        if self.signing_secret is not None:
+            out["signing_secret"] = self.signing_secret
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthoritySourceView:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            slug=str(data.get("slug") or ""),
+            name=str(data.get("name") or ""),
+            description=str(data.get("description") or ""),
+            status=str(data.get("status") or "active"),
+            version=_as_int(data.get("version"), 1),
+            ingest_mode=str(data.get("ingest_mode") or ""),
+            ingest_url=data.get("ingest_url"),
+            authority_namespace=str(data.get("authority_namespace") or ""),
+            allowed_procedures=[
+                AuthorityPinnedProcedure.from_dict(p)
+                for p in (data.get("allowed_procedures") or [])
+                if isinstance(p, Mapping)
+            ],
+            event_type_field=data.get("event_type_field"),
+            allowed_event_types=[str(t) for t in (data.get("allowed_event_types") or [])],
+            event_id_pointer=str(data.get("event_id_pointer") or ""),
+            business_operation_id_pointer=str(data.get("business_operation_id_pointer") or ""),
+            facts_schema=[
+                AuthorityFactExtractor.from_dict(f)
+                for f in (data.get("facts_schema") or [])
+                if isinstance(f, Mapping)
+            ],
+            default_ttl_secs=_as_int(data.get("default_ttl_secs"), 3600),
+            max_mints_per_hour=_as_int(data.get("max_mints_per_hour"), 500),
+            max_active_grants=_as_int(data.get("max_active_grants"), 1000),
+            has_signing_secret=bool(data.get("has_signing_secret", False)),
+            previous_secret_expires_at=_opt_int(data.get("previous_secret_expires_at")),
+            signing_secret=data.get("signing_secret"),
+            created_at=_as_int(data.get("created_at"), 0),
+            updated_at=_as_int(data.get("updated_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityDeliveryRecord:
+    id: str
+    org_id: str
+    source_id: str
+    status: str
+    reason: str = ""
+    event_type: str | None = None
+    grant_id: str | None = None
+    created_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "org_id": self.org_id,
+            "source_id": self.source_id,
+            "status": self.status,
+            "reason": self.reason,
+            "event_type": self.event_type,
+            "grant_id": self.grant_id,
+            "created_at": int(self.created_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityDeliveryRecord:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            source_id=str(data.get("source_id") or ""),
+            status=str(data.get("status") or ""),
+            reason=str(data.get("reason") or ""),
+            event_type=data.get("event_type"),
+            grant_id=data.get("grant_id"),
+            created_at=_as_int(data.get("created_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class GetAuthoritySourceResult:
+    source: AuthoritySourceView
+    recent_deliveries: list[AuthorityDeliveryRecord] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source.to_dict(),
+            "recent_deliveries": [d.to_dict() for d in self.recent_deliveries],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GetAuthoritySourceResult:
+        return cls(
+            source=AuthoritySourceView.from_dict(data.get("source") or {}),
+            recent_deliveries=[
+                AuthorityDeliveryRecord.from_dict(d)
+                for d in (data.get("recent_deliveries") or [])
+                if isinstance(d, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class TestAuthorityExtractResult:
+    valid: bool
+    event_type: str | None = None
+    external_event_id: str | None = None
+    business_operation_id: str | None = None
+    facts: dict[str, Any] | None = None
+    agent_visible_facts: dict[str, Any] | None = None
+    guest_visible_facts: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"valid": bool(self.valid)}
+        if self.event_type is not None:
+            out["event_type"] = self.event_type
+        if self.external_event_id is not None:
+            out["external_event_id"] = self.external_event_id
+        if self.business_operation_id is not None:
+            out["business_operation_id"] = self.business_operation_id
+        if self.facts is not None:
+            out["facts"] = dict(self.facts)
+        if self.agent_visible_facts is not None:
+            out["agent_visible_facts"] = dict(self.agent_visible_facts)
+        if self.guest_visible_facts is not None:
+            out["guest_visible_facts"] = dict(self.guest_visible_facts)
+        if self.error_code is not None:
+            out["error_code"] = self.error_code
+        if self.error_message is not None:
+            out["error_message"] = self.error_message
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TestAuthorityExtractResult:
+        raw_facts = data.get("facts")
+        raw_agent = data.get("agent_visible_facts")
+        raw_guest = data.get("guest_visible_facts")
+        return cls(
+            valid=bool(data.get("valid", False)),
+            event_type=data.get("event_type"),
+            external_event_id=data.get("external_event_id"),
+            business_operation_id=data.get("business_operation_id"),
+            facts=dict(raw_facts) if isinstance(raw_facts, Mapping) else None,
+            agent_visible_facts=dict(raw_agent) if isinstance(raw_agent, Mapping) else None,
+            guest_visible_facts=dict(raw_guest) if isinstance(raw_guest, Mapping) else None,
+            error_code=data.get("error_code"),
+            error_message=data.get("error_message"),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityGrantView:
+    id: str
+    source_id: str
+    source_slug: str = ""
+    event_type: str = ""
+    allowed_procedures: list[AuthorityPinnedProcedure] = field(default_factory=list)
+    status: str = ""
+    expires_at: int = 0
+    created_at: int = 0
+    org_id: str | None = None
+    source_version: int | None = None
+    authority_namespace: str | None = None
+    external_event_id: str | None = None
+    business_operation_id: str | None = None
+    event_payload_sha256: str | None = None
+    facts: dict[str, Any] | None = None
+    visible_facts: dict[str, Any] | None = None
+    facts_commitment_sha256: str | None = None
+    attempt_epoch: int | None = None
+    reserved_by_invocation_id: str | None = None
+    reservation_expires_at: int | None = None
+    consumed_by_invocation_id: str | None = None
+    operation_sha256: str | None = None
+    dispatch_started_at: int | None = None
+    dispatch_upstream_status: int | None = None
+    dispatch_request_sha256: str | None = None
+    consumed_at: int | None = None
+    revoked_at: int | None = None
+    revoked_by: str | None = None
+    reconciled_at: int | None = None
+    reconciled_by: str | None = None
+    reconcile_note: str | None = None
+    updated_at: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "source_id": self.source_id,
+            "source_slug": self.source_slug,
+            "event_type": self.event_type,
+            "allowed_procedures": [p.to_dict() for p in self.allowed_procedures],
+            "status": self.status,
+            "expires_at": int(self.expires_at),
+            "created_at": int(self.created_at),
+        }
+        if self.org_id is not None:
+            out["org_id"] = self.org_id
+        if self.source_version is not None:
+            out["source_version"] = int(self.source_version)
+        if self.authority_namespace is not None:
+            out["authority_namespace"] = self.authority_namespace
+        if self.external_event_id is not None:
+            out["external_event_id"] = self.external_event_id
+        if self.business_operation_id is not None:
+            out["business_operation_id"] = self.business_operation_id
+        if self.event_payload_sha256 is not None:
+            out["event_payload_sha256"] = self.event_payload_sha256
+        if self.facts is not None:
+            out["facts"] = dict(self.facts)
+        if self.visible_facts is not None:
+            out["visible_facts"] = dict(self.visible_facts)
+        if self.facts_commitment_sha256 is not None:
+            out["facts_commitment_sha256"] = self.facts_commitment_sha256
+        if self.attempt_epoch is not None:
+            out["attempt_epoch"] = int(self.attempt_epoch)
+        if self.reserved_by_invocation_id is not None:
+            out["reserved_by_invocation_id"] = self.reserved_by_invocation_id
+        if self.reservation_expires_at is not None:
+            out["reservation_expires_at"] = int(self.reservation_expires_at)
+        if self.consumed_by_invocation_id is not None:
+            out["consumed_by_invocation_id"] = self.consumed_by_invocation_id
+        if self.operation_sha256 is not None:
+            out["operation_sha256"] = self.operation_sha256
+        if self.dispatch_started_at is not None:
+            out["dispatch_started_at"] = int(self.dispatch_started_at)
+        if self.dispatch_upstream_status is not None:
+            out["dispatch_upstream_status"] = int(self.dispatch_upstream_status)
+        if self.dispatch_request_sha256 is not None:
+            out["dispatch_request_sha256"] = self.dispatch_request_sha256
+        if self.consumed_at is not None:
+            out["consumed_at"] = int(self.consumed_at)
+        if self.revoked_at is not None:
+            out["revoked_at"] = int(self.revoked_at)
+        if self.revoked_by is not None:
+            out["revoked_by"] = self.revoked_by
+        if self.reconciled_at is not None:
+            out["reconciled_at"] = int(self.reconciled_at)
+        if self.reconciled_by is not None:
+            out["reconciled_by"] = self.reconciled_by
+        if self.reconcile_note is not None:
+            out["reconcile_note"] = self.reconcile_note
+        if self.updated_at is not None:
+            out["updated_at"] = int(self.updated_at)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityGrantView:
+        raw_facts = data.get("facts")
+        raw_visible = data.get("visible_facts")
+        return cls(
+            id=str(data.get("id") or ""),
+            source_id=str(data.get("source_id") or ""),
+            source_slug=str(data.get("source_slug") or ""),
+            event_type=str(data.get("event_type") or ""),
+            allowed_procedures=[
+                AuthorityPinnedProcedure.from_dict(p)
+                for p in (data.get("allowed_procedures") or [])
+                if isinstance(p, Mapping)
+            ],
+            status=str(data.get("status") or ""),
+            expires_at=_as_int(data.get("expires_at"), 0),
+            created_at=_as_int(data.get("created_at"), 0),
+            org_id=data.get("org_id"),
+            source_version=_opt_int(data.get("source_version")),
+            authority_namespace=data.get("authority_namespace"),
+            external_event_id=data.get("external_event_id"),
+            business_operation_id=data.get("business_operation_id"),
+            event_payload_sha256=data.get("event_payload_sha256"),
+            facts=dict(raw_facts) if isinstance(raw_facts, Mapping) else None,
+            visible_facts=dict(raw_visible) if isinstance(raw_visible, Mapping) else None,
+            facts_commitment_sha256=data.get("facts_commitment_sha256"),
+            attempt_epoch=_opt_int(data.get("attempt_epoch")),
+            reserved_by_invocation_id=data.get("reserved_by_invocation_id"),
+            reservation_expires_at=_opt_int(data.get("reservation_expires_at")),
+            consumed_by_invocation_id=data.get("consumed_by_invocation_id"),
+            operation_sha256=data.get("operation_sha256"),
+            dispatch_started_at=_opt_int(data.get("dispatch_started_at")),
+            dispatch_upstream_status=_opt_int(data.get("dispatch_upstream_status")),
+            dispatch_request_sha256=data.get("dispatch_request_sha256"),
+            consumed_at=_opt_int(data.get("consumed_at")),
+            revoked_at=_opt_int(data.get("revoked_at")),
+            revoked_by=data.get("revoked_by"),
+            reconciled_at=_opt_int(data.get("reconciled_at")),
+            reconciled_by=data.get("reconciled_by"),
+            reconcile_note=data.get("reconcile_note"),
+            updated_at=_opt_int(data.get("updated_at")),
+        )
+
+
+@dataclass(slots=True)
+class AuthorityTransitionRecord:
+    id: str
+    grant_id: str
+    org_id: str
+    from_status: str
+    to_status: str
+    attempt_epoch: int = 0
+    invocation_id: str | None = None
+    actor: str = ""
+    reason: str = ""
+    created_at: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "grant_id": self.grant_id,
+            "org_id": self.org_id,
+            "from_status": self.from_status,
+            "to_status": self.to_status,
+            "attempt_epoch": int(self.attempt_epoch),
+            "invocation_id": self.invocation_id,
+            "actor": self.actor,
+            "reason": self.reason,
+            "created_at": int(self.created_at),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AuthorityTransitionRecord:
+        return cls(
+            id=str(data.get("id") or ""),
+            grant_id=str(data.get("grant_id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            from_status=str(data.get("from_status") or ""),
+            to_status=str(data.get("to_status") or ""),
+            attempt_epoch=_as_int(data.get("attempt_epoch"), 0),
+            invocation_id=data.get("invocation_id"),
+            actor=str(data.get("actor") or ""),
+            reason=str(data.get("reason") or ""),
+            created_at=_as_int(data.get("created_at"), 0),
+        )
+
+
+@dataclass(slots=True)
+class MintAuthorityEventResult:
+    accepted: bool
+    deduplicated: bool = False
+    reason: str | None = None
+    grant: AuthorityGrantView | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "accepted": bool(self.accepted),
+            "deduplicated": bool(self.deduplicated),
+        }
+        if self.reason is not None:
+            out["reason"] = self.reason
+        if self.grant is not None:
+            out["grant"] = self.grant.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> MintAuthorityEventResult:
+        raw_grant = data.get("grant")
+        return cls(
+            accepted=bool(data.get("accepted", False)),
+            deduplicated=bool(data.get("deduplicated", False)),
+            reason=data.get("reason"),
+            grant=(
+                AuthorityGrantView.from_dict(raw_grant)
+                if isinstance(raw_grant, Mapping)
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class GetAuthorityGrantResult:
+    grant: AuthorityGrantView
+    transitions: list[AuthorityTransitionRecord] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"grant": self.grant.to_dict()}
+        if self.transitions is not None:
+            out["transitions"] = [t.to_dict() for t in self.transitions]
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GetAuthorityGrantResult:
+        raw_transitions = data.get("transitions")
+        return cls(
+            grant=AuthorityGrantView.from_dict(data.get("grant") or {}),
+            transitions=(
+                [
+                    AuthorityTransitionRecord.from_dict(t)
+                    for t in raw_transitions
+                    if isinstance(t, Mapping)
+                ]
+                if isinstance(raw_transitions, list)
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class RevokeAuthorityGrantResult:
+    grant: AuthorityGrantView
+    cancelled_invocation_id: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "grant": self.grant.to_dict(),
+            "cancelled_invocation_id": self.cancelled_invocation_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RevokeAuthorityGrantResult:
+        return cls(
+            grant=AuthorityGrantView.from_dict(data.get("grant") or {}),
+            cancelled_invocation_id=data.get("cancelled_invocation_id"),
+        )
+
+
+@dataclass(slots=True)
+class ReconcileAuthorityGrantResult:
+    grant: AuthorityGrantView
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"grant": self.grant.to_dict()}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReconcileAuthorityGrantResult:
+        return cls(
+            grant=AuthorityGrantView.from_dict(data.get("grant") or {}),
         )

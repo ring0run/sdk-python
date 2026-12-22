@@ -2,7 +2,7 @@
 
 Zero-dependency typed Python 3.10+ SDK for the [`ring0.run`](https://ring0.run) bare-metal Linux microVM Control Plane API (`/api/v1`). Built exclusively on the Python standard library (`urllib.request`, `dataclasses`, `json`, `base64`) with typed response models and structured `Ring0Error` exceptions.
 
-Use an API key from a subscribed organization. The [Console demo](https://ring0.run/console) runs only in the browser. `client.get_demo_info()` returns its link and time limits.
+Use an API key from a subscribed organization.
 
 ## Using with AI Agents
 

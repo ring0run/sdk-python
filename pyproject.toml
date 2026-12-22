@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ring0-sdk"
-version = "0.10.0"
+version = "0.11.0"
 description = "Zero-dependency typed Python 3.10+ SDK for the ring0.run microVM Control Plane API."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,3 +23,6 @@ include = ["ring0_sdk*"]
 
 [tool.setuptools.package-data]
 ring0_sdk = ["py.typed"]
+
+[tool.uv]
+exclude-newer = "7 days"

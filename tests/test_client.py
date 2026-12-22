@@ -22,11 +22,22 @@ PACKAGE_ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
+import ring0_sdk.client as _client_mod  # noqa: E402
 from ring0_sdk import (  # noqa: E402
     DEFAULT_API_URL,
     DEFAULT_EDGE_URL,
     ApprovalRule,
+    AuthorityDeliveryRecord,
+    AuthorityFactExtractor,
+    AuthorityFieldBinding,
+    AuthorityFixtureGrant,
+    AuthorityGrantView,
+    AuthorityOperationSpec,
+    AuthorityPinnedProcedure,
+    AuthoritySourceView,
+    AuthorityTransitionRecord,
     BudgetRule,
+    CompiledAuthorityOperationPreview,
     ConsoleOverview,
     CreateCheckpointResult,
     CredentialRule,
@@ -46,30 +57,54 @@ from ring0_sdk import (  # noqa: E402
     ExecResult,
     FlushVcrResult,
     FreezeDebugResult,
+    GetAuthorityGrantResult,
+    GetAuthoritySourceResult,
+    GetProcedureResult,
     GetTemplateResult,
     GitPushRule,
     KafkaProxyRule,
     ListCheckpointsResult,
     ListTemplatesResult,
     LlmModelUsage,
+    MintAuthorityEventResult,
     MongoProxyRule,
     MySqlProxyRule,
     NetworkPolicy,
     OfficialTemplateView,
     PostgresProxyRule,
+    ProcedureAuthorityConfig,
+    ProcedureCapability,
+    ProcedureFixture,
+    ProcedureHttpMock,
+    ProcedureInvocationAuthority,
+    ProcedureInvocationRecord,
+    ProcedurePinnedTest,
+    ProcedurePolicy,
+    ProcedureRecord,
+    ProcedureRevisionRecord,
+    ProcedureRevisionResult,
+    ProcedureSimulationReport,
+    ProcedureSingleSimResult,
     ReceiptDebugArtifact,
     ReceiptEgressTraceEntry,
+    ReceiptProcedureMetadata,
+    ReconcileAuthorityGrantResult,
     RedisProxyRule,
     ResetDoomLoopResult,
+    RevokeAuthorityGrantResult,
     RewindResult,
     Ring0Client,
     Ring0Error,
     SandboxCheckpoint,
+    SaveProcedureTestCaseResult,
     ScreenshotResult,
+    SimulateProcedureResult,
     SlackApprovalsResult,
     SshProxyRule,
     StackServiceSpec,
+    SubmitProcedureResult,
     TemplateRecord,
+    TestAuthorityExtractResult,
     TestSlackApprovalsResult,
     VcrEntry,
     VcrStatus,
@@ -485,14 +520,14 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                     "active_debug_artifacts": 1,
                     "vcr_cassettes_count": 3,
                     "starting_credits_usd": 20.0,
-                    "spent_usd": 0.009,
-                    "settled_spent_usd": 0.009,
+                    "spent_usd": 0.018,
+                    "settled_spent_usd": 0.018,
                     "accrued_unsettled_usd": 0.0,
-                    "remaining_credits_usd": 19.991,
+                    "remaining_credits_usd": 19.982,
                     "running_sandboxes": 1,
                     "hibernated_sandboxes": 1,
                     "stopped_sandboxes": 0,
-                    "current_burn_rate_usd_per_hr": 0.009,
+                    "current_burn_rate_usd_per_hr": 0.018,
                     "total_running_secs": 3600,
                     "per_sandbox": [],
                     "recent_entries": [],
@@ -525,8 +560,8 @@ class _MockRing0Handler(BaseHTTPRequestHandler):
                     "org": {"id": "org_default", "slug": "org_default", "name": "Default", "plan": "indie"},
                     "counts": {"sandboxes_total": 1, "running": 1, "secrets": 1, "ssh_keys": 1},
                     "billing": {
-                        "credits_remaining_usd": 19.991,
-                        "current_burn_rate_usd_per_hr": 0.009,
+                        "credits_remaining_usd": 19.982,
+                        "current_burn_rate_usd_per_hr": 0.018,
                         "free_tier_weekly_used_secs": 0,
                         "free_tier_weekly_limit_secs": 36000,
                     },
@@ -951,7 +986,7 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertEqual(len(self.client.list_schedules("sbx-1")), 1)
 
         bal = self.client.get_balance()
-        self.assertAlmostEqual(bal.remaining_credits_usd, 19.991)
+        self.assertAlmostEqual(bal.remaining_credits_usd, 19.982)
 
         nodes = self.client.list_nodes()
         self.assertEqual(nodes[0].node_id, "node-us-east-1")
@@ -960,7 +995,7 @@ class Ring0PythonSdkTest(unittest.TestCase):
         overview = self.client.get_console_overview()
         self.assertEqual(overview.org["id"], "org_default")
         self.assertEqual(overview.counts["secrets"], 1)
-        self.assertAlmostEqual(overview.billing.credits_remaining_usd, 19.991)
+        self.assertAlmostEqual(overview.billing.credits_remaining_usd, 19.982)
         self.assertEqual(len(overview.recent_audit_logs), 1)
         self.assertEqual(self.server.recorded[-1]["path"], "/api/v1/console/overview")
 
@@ -1199,6 +1234,190 @@ class Ring0PythonSdkTest(unittest.TestCase):
         # The `bytes: int` field shadows the builtin in the class body, so a bare `bytes`
         # return annotation resolves to the field for static checkers (mypy: valid-type).
         self.assertEqual(ScreenshotResult.image_bytes.__annotations__["return"], "builtins.bytes")
+
+    def test_default_user_agent_sent_on_requests(self) -> None:
+        self.client.health()
+        ua = self.server.recorded[-1]["headers"].get("user-agent", "")
+        self.assertTrue(ua.startswith("ring0-sdk-python/"), f"unexpected User-Agent: {ua!r}")
+
+    def test_retries_capacity_429_honoring_retry_after_and_skips_quota_429(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        import urllib.request
+
+        def make_http_error(
+            code: int, body_obj: dict[str, object], headers: dict[str, str] | None = None
+        ) -> urllib.error.HTTPError:
+            hdrs = email.message.Message()
+            hdrs["Content-Type"] = "application/json"
+            for k, v in (headers or {}).items():
+                hdrs[k] = v
+            raw = json.dumps(body_obj).encode("utf-8")
+            return urllib.error.HTTPError(
+                "https://api.test/api/v1/sandboxes",
+                code,
+                "Too Many Requests",
+                hdrs,
+                io.BytesIO(raw),
+            )
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        # 1. Transient capacity 429 with Retry-After: 30 and body retry_after_secs: 120 (clamped to 60s)
+        sleeps: list[float] = []
+        side_effects: list[object] = [
+            make_http_error(
+                429,
+                {"error": "resource_exhausted", "message": "busy", "retry_after_secs": 30},
+                {"Retry-After": "30"},
+            ),
+            make_http_error(
+                429,
+                {"error": "resource_exhausted", "message": "still busy", "retry_after_secs": 120},
+            ),
+            _FakeResp(json.dumps({"status": "ok"}).encode("utf-8")),
+        ]
+        client = Ring0Client(api_url="https://api.test", api_key=VALID_KEY)
+        self.assertEqual(client.retry_attempts, 3)
+        self.assertEqual(client.max_retry_delay_secs, 60.0)
+        with (
+            mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=side_effects) as m_open,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=sleeps.append),
+        ):
+            res = client._request("POST", "/sandboxes/sbx-1/fork", body={"name": "f1"})
+        self.assertEqual(res, {"status": "ok"})
+        self.assertEqual(m_open.call_count, 3)
+        self.assertEqual(sleeps, [30.0, 60.0])
+
+        # 2. Plan/quota 429 WITHOUT Retry-After or retry_after_secs MUST NOT retry
+        sleeps.clear()
+        with (
+            mock.patch.object(
+                _client_mod._NO_REDIRECT_OPENER,
+                "open",
+                side_effect=[
+                    make_http_error(
+                        429,
+                        {"error": "concurrency_limit_exceeded", "message": "plan cap reached"},
+                    )
+                ],
+            ) as m_quota,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=sleeps.append),
+        ):
+            with self.assertRaises(Ring0Error) as ctx_quota:
+                client.create_sandbox(name="capped")
+        self.assertEqual(m_quota.call_count, 1)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(ctx_quota.exception.status, 429)
+        self.assertEqual(ctx_quota.exception.code, "concurrency_limit_exceeded")
+        self.assertIsNone(ctx_quota.exception.retry_after_secs)
+
+        # 3. Exhausted capacity 429 exposes retry_after_secs on Ring0Error
+        sleeps.clear()
+        exhausted = Ring0Client(api_url="https://api.test", api_key=VALID_KEY, retry_attempts=2)
+        with (
+            mock.patch.object(
+                _client_mod._NO_REDIRECT_OPENER,
+                "open",
+                side_effect=[
+                    make_http_error(
+                        429,
+                        {"error": "resource_exhausted", "message": "full", "retry_after_secs": 30},
+                        {"Retry-After": "30"},
+                    ),
+                    make_http_error(
+                        429,
+                        {"error": "resource_exhausted", "message": "full", "retry_after_secs": 30},
+                        {"Retry-After": "30"},
+                    ),
+                ],
+            ) as m_exh,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=sleeps.append),
+        ):
+            with self.assertRaises(Ring0Error) as ctx_exh:
+                exhausted.create_sandbox(name="full")
+        self.assertEqual(m_exh.call_count, 2)
+        self.assertEqual(sleeps, [30.0])
+        self.assertEqual(ctx_exh.exception.retry_after_secs, 30.0)
+
+        # 4. Non-idempotent POST without Idempotency-Key does NOT retry 503, GET does retry 503
+        sleeps.clear()
+        with (
+            mock.patch.object(
+                _client_mod._NO_REDIRECT_OPENER,
+                "open",
+                side_effect=[make_http_error(503, {"error": "unavailable", "message": "down"})],
+            ) as m_post_503,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=sleeps.append),
+        ):
+            with self.assertRaises(Ring0Error) as ctx_503:
+                client.exec("sbx-1", "echo hi")
+        self.assertEqual(m_post_503.call_count, 1)
+        self.assertEqual(ctx_503.exception.status, 503)
+
+        sleeps.clear()
+        with (
+            mock.patch.object(
+                _client_mod._NO_REDIRECT_OPENER,
+                "open",
+                side_effect=[
+                    make_http_error(503, {"error": "unavailable", "message": "down"}),
+                    _FakeResp(json.dumps([]).encode("utf-8")),
+                ],
+            ) as m_get_503,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=sleeps.append),
+        ):
+            self.assertEqual(client.list_sandboxes(), [])
+        self.assertEqual(m_get_503.call_count, 2)
+        self.assertEqual(sleeps, [0.5])
+
+        # 5. Non-loopback plaintext HTTP URL with API key is rejected
+        with self.assertRaises(Ring0Error) as ctx_http:
+            Ring0Client(api_url="http://api.example.com", api_key=VALID_KEY)
+        self.assertEqual(ctx_http.exception.code, "insecure_api_url")
+
+        # 6. create_sandbox auto-generates and reuses Idempotency-Key across 502 retries
+        seen_idem_keys: list[str] = []
+
+        def fake_create_open(req, timeout=None):
+            seen_idem_keys.append(req.get_header("Idempotency-key") or "")
+            if len(seen_idem_keys) == 1:
+                raise make_http_error(502, {"error": "bad_gateway", "message": "upstream drop"})
+            return _FakeResp(
+                json.dumps(
+                    {
+                        "id": "sbx-idem-1",
+                        "name": "idem",
+                        "state": "running",
+                        "size": "small",
+                        "region": "us-east",
+                    }
+                ).encode("utf-8")
+            )
+
+        with (
+            mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=fake_create_open),
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=lambda _: None),
+        ):
+            sbx = client.create_sandbox(name="idem")
+        self.assertEqual(sbx.id, "sbx-idem-1")
+        self.assertEqual(len(seen_idem_keys), 2)
+        self.assertTrue(seen_idem_keys[0])
+        self.assertEqual(seen_idem_keys[0], seen_idem_keys[1])
         self.assertIs(typing.get_type_hints(ScreenshotResult.image_bytes)["return"], bytes)
 
     def test_console_overview_paid_plan_null_free_tier_limit(self) -> None:
@@ -1209,7 +1428,7 @@ class Ring0PythonSdkTest(unittest.TestCase):
                 "counts": {},
                 "billing": {
                     "credits_remaining_usd": 99.5,
-                    "current_burn_rate_usd_per_hr": 0.009,
+                    "current_burn_rate_usd_per_hr": 0.018,
                     "free_tier_weekly_limit_secs": None,
                     "free_tier_weekly_used_secs": 0,
                 },
@@ -1261,8 +1480,6 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
             return self._send_json(
                 200, {"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "r0-ed25519-py", "x": "abc"}]}
             )
-        if method == "POST" and p == "/api/v1/demo":
-            return self._send_json(200, {"console_url": "https://ring0.run/console", "max_seconds": 900, "idle_seconds": 300, "interval_seconds": 86400})
         if method == "GET" and p == "/api/v1/billing/plans":
             return self._send_json(
                 200,
@@ -1332,7 +1549,7 @@ class _ParityMockHandler(BaseHTTPRequestHandler):
                     "running_sandboxes": 1,
                     "hibernated_sandboxes": 1,
                     "stopped_sandboxes": 0,
-                    "current_burn_rate_usd_per_hr": 0.009,
+                    "current_burn_rate_usd_per_hr": 0.018,
                     "total_running_secs": 0,
                     "per_sandbox": [],
                     "recent_entries": [],
@@ -1951,7 +2168,6 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(self.client.list_github_actions_integrations(), [])
         self.assertEqual(self.client.list_all_gha_jobs(limit=10, offset=0), [])
         self.assertEqual(self.client.get_gha_job_detail("job-1")["status"], "completed")
-        self.assertEqual(self.client.get_demo_info()["max_seconds"], 900)
         plans = self.client.get_billing_plans()
         self.assertEqual(plans.current_plan, "indie")
         self.assertEqual(plans.plans[0].included_credits_usd, 20)
@@ -2077,8 +2293,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                159,
-                f"expected 159 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                184,
+                f"expected 184 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -2405,18 +2621,26 @@ class TestApiParity(unittest.TestCase):
                 {"name": "ci-freeze", "scope": "repo", "owner": "acme", "repo": "app"},
                 freeze_on_failure=True,
                 freeze_ttl_hours=24,
+                allow_public_repos=False,
+                allow_fork_prs=False,
             )
             self.assertTrue(calls[-1]["body"]["freeze_on_failure"])
             self.assertEqual(calls[-1]["body"]["freeze_ttl_hours"], 24)
+            self.assertFalse(calls[-1]["body"]["allow_public_repos"])
+            self.assertFalse(calls[-1]["body"]["allow_fork_prs"])
 
             self.client.update_github_actions_integration(
                 "gha-w12",
                 {},
                 freeze_on_failure=False,
                 freeze_ttl_hours=48,
+                allow_public_repos=True,
+                allow_fork_prs=True,
             )
             self.assertFalse(calls[-1]["body"]["freeze_on_failure"])
             self.assertEqual(calls[-1]["body"]["freeze_ttl_hours"], 48)
+            self.assertTrue(calls[-1]["body"]["allow_public_repos"])
+            self.assertTrue(calls[-1]["body"]["allow_fork_prs"])
 
             # 1-4: Debug artifacts & debug-fork
             frozen = self.client.freeze_debug_artifact(
@@ -3118,6 +3342,973 @@ class TestApiParity(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "invalid_argument")
 
             mock_req.assert_not_called()
+
+    def test_procedures_all_15_endpoints_and_models(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+
+        sample_cap = {
+            "kind": "read",
+            "domain": "api.stripe.com",
+            "methods": ["GET"],
+            "path_prefix": "/v1/charges/",
+            "secret_ref": "secret:STRIPE_API_KEY",
+            "header_name": "Authorization",
+            "header_prefix": "Bearer ",
+            "target_name": "stripe",
+            "description": "Read Stripe charges",
+        }
+        sample_fixture = {
+            "name": "small_refund_ok",
+            "kind": "golden",
+            "input": {"charge_id": "ch_1234", "refund_cents": 4500, "currency": "usd", "reason": "duplicate"},
+            "expected_status": "completed",
+            "expected_decision": "refunded",
+            "http_mocks": [
+                {
+                    "method": "GET",
+                    "domain": "api.stripe.com",
+                    "path_prefix": "/v1/charges/",
+                    "status_code": 200,
+                    "body": {
+                        "id": "ch_1234",
+                        "amount": 120000,
+                        "amount_refunded": 20000,
+                        "currency": "usd",
+                        "disputed": False,
+                    },
+                    "phase": "plan",
+                }
+            ],
+        }
+        sample_policy = {
+            "auto_approve_max": 50000,
+            "policy_field": "refund_cents",
+            "daily_value_cap": 500000,
+            "max_pending_approvals": 25,
+            "rate_limit_per_hour": 120,
+            "concurrency_limit": 10,
+            "concurrency_key": "charge_id",
+            "max_phase_duration_secs": 30,
+            "approval_timeout_secs": 21600,
+            "require_approval_always": False,
+            "allowed_caller_key_ids": [],
+        }
+        sample_pinned = {
+            "id": "ptest_01",
+            "name": "reject_disputed",
+            "input": {"charge_id": "ch_disp", "refund_cents": 1000},
+            "expected_status": "rejected",
+            "expected_decision": "disputed",
+            "simulate_decision": "approve",
+            "simulate_drift": False,
+            "created_at": 1797379220,
+        }
+        sample_single_sim = {
+            "name": "custom_input",
+            "category": "custom",
+            "passed": True,
+            "status": "completed",
+            "plan": {"charge_id": "ch_1234", "refund_cents": 4500},
+            "output": {"decision": "refunded", "refund_id": "re_123"},
+            "error": None,
+            "traces": [{"phase": "plan", "method": "GET", "domain": "api.stripe.com"}],
+            "host_verified_facts": ["GET api.stripe.com/v1/charges/ch_1234 -> 200"],
+            "untrusted_claims": [],
+            "effects": [{"kind": "write", "domain": "api.stripe.com"}],
+            "duration_ms": 14,
+        }
+        sample_sim_report = {
+            "passed": True,
+            "build_ok": True,
+            "static_checks_ok": True,
+            "static_issues": [],
+            "golden_passed": 1,
+            "golden_total": 1,
+            "adversarial_passed": 12,
+            "adversarial_total": 12,
+            "approval_branches_passed": 2,
+            "approval_branches_total": 2,
+            "pinned_passed": 0,
+            "pinned_total": 0,
+            "observed_capabilities": [sample_cap],
+            "untested_capabilities": [],
+            "cases": [sample_single_sim],
+            "behavioral_diff": [],
+            "simulated_at": 1797379210,
+        }
+        sample_proc = {
+            "id": "proc_0123456789ab",
+            "org_id": "org-1",
+            "slug": "issue-refund",
+            "name": "Issue Stripe Refund",
+            "description": "Validates a Stripe charge and issues a refund with approval above $500.",
+            "status": "active",
+            "active_revision": 1,
+            "latest_revision": 1,
+            "policy": sample_policy,
+            "pinned_tests": [],
+            "invocation_count": 4,
+            "pending_approvals_count": 1,
+            "created_at": 1797379200,
+            "updated_at": 1797379200,
+        }
+        sample_rev = {
+            "id": "prev_0123456789ab",
+            "procedure_id": "proc_0123456789ab",
+            "revision": 1,
+            "status": "approved",
+            "summary": "Initial refund procedure",
+            "source_go": "package procedure\n",
+            "input_schema": {"type": "object"},
+            "output_schema": {"type": "object"},
+            "requested_capabilities": [sample_cap],
+            "authorized_capabilities": [sample_cap],
+            "fixtures": [sample_fixture],
+            "artifact_sha256": "sha256:aaa",
+            "manifest_sha256": "sha256:bbb",
+            "simulation": sample_sim_report,
+            "review_note": None,
+            "approved_by": "usr-1",
+            "approved_at": 1797379250,
+            "created_at": 1797379200,
+            "updated_at": 1797379250,
+        }
+        sample_inv = {
+            "invocation_id": "pinv_0123456789ab",
+            "procedure_id": "proc_0123456789ab",
+            "procedure_slug": "issue-refund",
+            "org_id": "org-1",
+            "revision": 1,
+            "manifest_sha256": "sha256:bbb",
+            "caller_key_id": "key-1",
+            "idempotency_key": "ticket-98412-1",
+            "input_sha256": "sha256:ccc",
+            "input": {"charge_id": "ch_1234", "refund_cents": 4500},
+            "status": "completed",
+            "plan": {"charge_id": "ch_1234", "refund_cents": 4500},
+            "plan_hash": "sha256:ddd",
+            "plan_summary": "Refund $45.00 on ch_1234",
+            "policy_fields": {"refund_cents": 4500},
+            "approval": None,
+            "effects": [{"domain": "api.stripe.com", "method": "POST"}],
+            "outbox": [],
+            "output": {"decision": "refunded", "refund_id": "re_123"},
+            "error_code": None,
+            "error_message": None,
+            "receipt_id": "rcpt-123",
+            "plan_duration_ms": 180,
+            "execute_duration_ms": 210,
+            "created_at": 1797379300,
+            "updated_at": 1797379301,
+            "completed_at": 1797379301,
+        }
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            auth: bool = True,
+            raw_bytes: bool = False,
+            expect_empty: bool = False,
+            timeout: float | None = None,
+        ) -> Any:
+            calls.append(
+                {
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                    "headers": headers,
+                    "timeout": timeout,
+                }
+            )
+            if method == "GET" and path == "/procedures":
+                return {"procedures": [sample_proc]}
+            if method == "POST" and path == "/procedures":
+                return {"procedure": sample_proc, "revision": sample_rev}
+            if method == "GET" and path == "/procedures/issue-refund":
+                return {"procedure": sample_proc, "revisions": [sample_rev]}
+            if method == "POST" and path == "/procedures/proc_0123456789ab/revisions":
+                return {
+                    "procedure": {**sample_proc, "latest_revision": 2},
+                    "revision": {**sample_rev, "revision": 2},
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/simulate":
+                return {
+                    "procedure": sample_proc,
+                    "revision": sample_rev,
+                    "simulation": sample_sim_report,
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/submit":
+                return {
+                    "procedure": sample_proc,
+                    "revision": {**sample_rev, "status": "pending_approval"},
+                    "review_url": "https://ring0.run/console/procedures/proc_0123456789ab",
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/test-input":
+                return {"simulation_run": sample_single_sim}
+            if method == "POST" and path == "/procedures/proc_0123456789ab/test-cases":
+                return {
+                    "procedure": {**sample_proc, "pinned_tests": [sample_pinned]},
+                    "test_case": sample_pinned,
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/approve":
+                return {"procedure": sample_proc, "revision": sample_rev}
+            if method == "PUT" and path == "/procedures/proc_0123456789ab/policy":
+                return {
+                    "procedure": {
+                        **sample_proc,
+                        "status": (body or {}).get("status", "active"),
+                        "policy": {
+                            **sample_policy,
+                            "auto_approve_max": (body or {}).get("auto_approve_max"),
+                        },
+                    }
+                }
+            if method == "POST" and path == "/procedures/issue-refund/invoke":
+                if (body or {}).get("input", {}).get("refund_cents") == 95000:
+                    return {**sample_inv, "status": "awaiting_approval", "completed_at": None}
+                return sample_inv
+            if method == "GET" and path == "/procedures/issue-refund/invocations":
+                return {"invocations": [sample_inv]}
+            if method == "GET" and path == "/procedures/issue-refund/invocations/pinv_0123456789ab":
+                return sample_inv
+            if method == "POST" and path == "/procedures/issue-refund/invocations/pinv_0123456789ab/decide":
+                return {**sample_inv, "status": "completed", "approval": {"decision": (body or {}).get("decision")}}
+            if method == "POST" and path == "/procedures/issue-refund/invocations/pinv_0123456789ab/action":
+                return {
+                    **sample_inv,
+                    "status": "cancelled" if (body or {}).get("action") == "cancel" else "completed",
+                }
+            raise AssertionError(f"unexpected {method} {path}")
+
+        cap_obj = ProcedureCapability.from_dict(sample_cap)
+        self.assertEqual(ProcedureCapability.from_dict(cap_obj.to_dict()), cap_obj)
+        fixture_obj = ProcedureFixture.from_dict(sample_fixture)
+        self.assertEqual(ProcedureFixture.from_dict(fixture_obj.to_dict()), fixture_obj)
+        policy_obj = ProcedurePolicy.from_dict(sample_policy)
+        self.assertEqual(ProcedurePolicy.from_dict(policy_obj.to_dict()), policy_obj)
+        pinned_obj = ProcedurePinnedTest.from_dict(sample_pinned)
+        self.assertEqual(ProcedurePinnedTest.from_dict(pinned_obj.to_dict()), pinned_obj)
+        sim_obj = ProcedureSimulationReport.from_dict(sample_sim_report)
+        self.assertEqual(ProcedureSimulationReport.from_dict(sim_obj.to_dict()), sim_obj)
+        inv_obj = ProcedureInvocationRecord.from_dict(sample_inv)
+        self.assertEqual(ProcedureInvocationRecord.from_dict(inv_obj.to_dict()), inv_obj)
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            listed = self.client.list_procedures(status="active", limit=25)
+            self.assertEqual(len(listed), 1)
+            self.assertIsInstance(listed[0], ProcedureRecord)
+            self.assertEqual(calls[-1]["query"], {"status": "active", "limit": 25})
+
+            created = self.client.create_procedure(
+                slug="issue-refund",
+                name="Issue Stripe Refund",
+                description="Validates a Stripe charge and issues a refund with approval above $500.",
+                source_go="package procedure\n",
+                input_schema={"type": "object"},
+                output_schema={"type": "object"},
+                requested_capabilities=[cap_obj],
+                fixtures=[fixture_obj],
+                policy=ProcedurePolicy(auto_approve_max=50000, policy_field="refund_cents"),
+            )
+            self.assertIsInstance(created, ProcedureRevisionResult)
+            self.assertIsInstance(created.revision, ProcedureRevisionRecord)
+            self.assertEqual(created.procedure.id, "proc_0123456789ab")
+
+            fetched = self.client.get_procedure("issue-refund")
+            self.assertIsInstance(fetched, GetProcedureResult)
+            self.assertEqual(len(fetched.revisions), 1)
+
+            revised = self.client.create_procedure_revision(
+                "proc_0123456789ab",
+                summary="Handle partial refunds",
+                source_go="package procedure\n// rev 2\n",
+                fixtures=[
+                    ProcedureFixture(
+                        name="small_refund_ok",
+                        input={"charge_id": "ch_1234", "refund_cents": 4500},
+                        http_mocks=[ProcedureHttpMock(method="GET", domain="api.stripe.com", path_prefix="/v1/charges/", status_code=200, body={})],
+                    )
+                ],
+            )
+            self.assertEqual(revised.revision.revision, 2)
+
+            sim = self.client.simulate_procedure("proc_0123456789ab", revision=2, run_adversarial=True)
+            self.assertIsInstance(sim, SimulateProcedureResult)
+            self.assertTrue(sim.simulation.passed)
+            self.assertEqual(sim.simulation.adversarial_passed, 12)
+
+            submitted = self.client.submit_procedure_for_approval("proc_0123456789ab", revision=2)
+            self.assertIsInstance(submitted, SubmitProcedureResult)
+            self.assertIn("proc_0123456789ab", submitted.review_url)
+
+            single = self.client.test_procedure_input(
+                "proc_0123456789ab",
+                {"charge_id": "ch_1234", "refund_cents": 4500},
+                revision=2,
+                simulate_decision="approve",
+                simulate_drift=False,
+                simulate_outbox_failure=False,
+                fixtures_override=[fixture_obj],
+            )
+            self.assertIsInstance(single, ProcedureSingleSimResult)
+            self.assertTrue(single.passed)
+            self.assertEqual(single.duration_ms, 14)
+
+            saved_case = self.client.save_procedure_test_case(
+                "proc_0123456789ab",
+                name="reject_disputed",
+                input={"charge_id": "ch_disp", "refund_cents": 1000},
+                expected_status="rejected",
+                expected_decision="disputed",
+                simulate_decision="approve",
+                simulate_drift=False,
+            )
+            self.assertIsInstance(saved_case, SaveProcedureTestCaseResult)
+            self.assertEqual(saved_case.test_case.name, "reject_disputed")
+
+            approved = self.client.approve_procedure(
+                "proc_0123456789ab",
+                "approve",
+                revision=2,
+                note="Looks solid",
+                authorized_capabilities=[cap_obj],
+            )
+            self.assertEqual(approved.revision.status, "approved")
+
+            updated_pol = self.client.update_procedure_policy(
+                "proc_0123456789ab",
+                status="disabled",
+                auto_approve_max=None,
+                require_approval_always=True,
+                allowed_caller_key_ids=["key-1"],
+            )
+            self.assertEqual(updated_pol.status, "disabled")
+            self.assertIn("auto_approve_max", calls[-1]["body"])
+            self.assertIsNone(calls[-1]["body"]["auto_approve_max"])
+
+            invoked = self.client.invoke_procedure(
+                "issue-refund",
+                {"charge_id": "ch_1234", "refund_cents": 4500},
+                revision=1,
+                idempotency_key="ticket-98412-1",
+            )
+            self.assertIsInstance(invoked, ProcedureInvocationRecord)
+            self.assertEqual(invoked.invocation_id, "pinv_0123456789ab")
+            self.assertEqual(calls[-1]["headers"], {"Idempotency-Key": "ticket-98412-1"})
+            self.assertEqual(calls[-1]["body"]["idempotency_key"], "ticket-98412-1")
+
+            awaiting = self.client.invoke_procedure(
+                "issue-refund",
+                input={"charge_id": "ch_1234", "refund_cents": 95000},
+                idempotency_key="ticket-98412-2",
+            )
+            self.assertEqual(awaiting.status, "awaiting_approval")
+
+            inv_list = self.client.list_procedure_invocations("issue-refund", status="completed", limit=10)
+            self.assertEqual(len(inv_list), 1)
+            self.assertEqual(calls[-1]["query"], {"status": "completed", "limit": 10})
+
+            inv_got = self.client.get_procedure_invocation("issue-refund", "pinv_0123456789ab")
+            self.assertEqual(inv_got.receipt_id, "rcpt-123")
+
+            decided = self.client.decide_procedure_approval(
+                "issue-refund",
+                "pinv_0123456789ab",
+                "approve",
+                note="Verified ticket",
+            )
+            self.assertEqual(decided.status, "completed")
+
+            cancelled = self.client.act_on_procedure_invocation(
+                "issue-refund",
+                "pinv_0123456789ab",
+                "cancel",
+                note="Duplicate request",
+            )
+            self.assertEqual(cancelled.status, "cancelled")
+
+            with self.assertRaises(Ring0Error) as ctx:
+                self.client.get_procedure("../secrets")
+            self.assertEqual(ctx.exception.code, "invalid_argument")
+
+            with self.assertRaises(Ring0Error) as ctx:
+                self.client.get_procedure_invocation("issue-refund", "../other")
+            self.assertEqual(ctx.exception.code, "invalid_argument")
+
+        visited = {(c["method"], c["path"]) for c in calls}
+        for expected in [
+            ("GET", "/procedures"),
+            ("POST", "/procedures"),
+            ("GET", "/procedures/issue-refund"),
+            ("POST", "/procedures/proc_0123456789ab/revisions"),
+            ("POST", "/procedures/proc_0123456789ab/simulate"),
+            ("POST", "/procedures/proc_0123456789ab/submit"),
+            ("POST", "/procedures/proc_0123456789ab/test-input"),
+            ("POST", "/procedures/proc_0123456789ab/test-cases"),
+            ("POST", "/procedures/proc_0123456789ab/approve"),
+            ("PUT", "/procedures/proc_0123456789ab/policy"),
+            ("POST", "/procedures/issue-refund/invoke"),
+            ("GET", "/procedures/issue-refund/invocations"),
+            ("GET", "/procedures/issue-refund/invocations/pinv_0123456789ab"),
+            ("POST", "/procedures/issue-refund/invocations/pinv_0123456789ab/decide"),
+            ("POST", "/procedures/issue-refund/invocations/pinv_0123456789ab/action"),
+        ]:
+            self.assertIn(expected, visited)
+
+    def test_event_bound_authority_all_11_endpoints_and_models(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+
+        sample_source = {
+            "id": "asrc_0123456789ab",
+            "org_id": "org-1",
+            "slug": "stripe-refund-events",
+            "name": "Stripe Refund Events",
+            "description": "Verifies refund webhooks and mints single-use authority grants.",
+            "status": "active",
+            "version": 1,
+            "ingest_mode": "standard_webhooks",
+            "ingest_url": "https://api.ring0.run/api/v1/authority/ingest/tok_abc123",
+            "authority_namespace": "stripe-refund-events",
+            "allowed_procedures": [
+                {"procedure_id": "proc_0123456789ab", "manifest_sha256": "sha256:" + "a" * 64}
+            ],
+            "event_type_field": "/type",
+            "allowed_event_types": ["charge.dispute.closed"],
+            "event_id_pointer": "@header:webhook-id",
+            "business_operation_id_pointer": "/data/charge_id",
+            "facts_schema": [
+                {
+                    "name": "charge_id",
+                    "pointer": "/data/charge_id",
+                    "value_type": "string",
+                    "required": True,
+                    "string_format": "id_token",
+                    "agent_visible": True,
+                    "guest_visible": True,
+                },
+                {
+                    "name": "max_refund_cents",
+                    "pointer": "/data/amount",
+                    "value_type": "integer",
+                    "required": True,
+                    "min_int": 1,
+                    "max_int": 100000,
+                    "agent_visible": True,
+                    "guest_visible": True,
+                },
+            ],
+            "default_ttl_secs": 3600,
+            "max_mints_per_hour": 500,
+            "max_active_grants": 1000,
+            "has_signing_secret": True,
+            "previous_secret_expires_at": None,
+            "signing_secret": "whsec_generated_once_secret_123456",
+            "created_at": 1797379200,
+            "updated_at": 1797379200,
+        }
+
+        sample_delivery = {
+            "id": "adlv_0123456789ab",
+            "org_id": "org-1",
+            "source_id": "asrc_0123456789ab",
+            "status": "minted",
+            "reason": "ok",
+            "event_type": "charge.dispute.closed",
+            "grant_id": "agrt_0123456789ab",
+            "created_at": 1797379250,
+        }
+
+        sample_grant = {
+            "id": "agrt_0123456789ab",
+            "org_id": "org-1",
+            "source_id": "asrc_0123456789ab",
+            "source_slug": "stripe-refund-events",
+            "source_version": 1,
+            "authority_namespace": "stripe-refund-events",
+            "external_event_id": "msg_evt_001",
+            "business_operation_id": "ch_1234",
+            "event_type": "charge.dispute.closed",
+            "event_payload_sha256": "sha256:" + "b" * 64,
+            "facts": {"charge_id": "ch_1234", "max_refund_cents": 5000},
+            "facts_commitment_sha256": "sha256:" + "c" * 64,
+            "allowed_procedures": [
+                {"procedure_id": "proc_0123456789ab", "manifest_sha256": "sha256:" + "a" * 64}
+            ],
+            "status": "active",
+            "attempt_epoch": 0,
+            "expires_at": 1797382800,
+            "created_at": 1797379250,
+            "updated_at": 1797379250,
+        }
+
+        sample_transition = {
+            "id": "atrn_0123456789ab",
+            "grant_id": "agrt_0123456789ab",
+            "org_id": "org-1",
+            "from_status": "none",
+            "to_status": "active",
+            "attempt_epoch": 0,
+            "invocation_id": None,
+            "actor": "key-mint-1",
+            "reason": "minted",
+            "created_at": 1797379250,
+        }
+
+        sample_authority_cfg = ProcedureAuthorityConfig(
+            require_grant=True,
+            allowed_source_ids=["asrc_0123456789ab"],
+            waive_human_approval=True,
+            operation=AuthorityOperationSpec(
+                connection="stripe",
+                method="POST",
+                origin="https://api.stripe.com",
+                path_template="/v1/refunds",
+                encoding="form",
+                fields={
+                    "charge": AuthorityFieldBinding(source="fact", fact="charge_id"),
+                    "amount": AuthorityFieldBinding(
+                        source="plan",
+                        plan_pointer="/refund_cents",
+                        value_type="positive_integer",
+                        lte_fact="max_refund_cents",
+                    ),
+                    "reason": AuthorityFieldBinding(
+                        source="literal", literal="requested_by_customer"
+                    ),
+                },
+                static_headers={"Stripe-Version": "2024-06-20"},
+            ),
+        )
+
+        sample_inv_authority = {
+            "grant_id": "agrt_0123456789ab",
+            "source_id": "asrc_0123456789ab",
+            "source_slug": "stripe-refund-events",
+            "source_version": 1,
+            "attempt_epoch": 1,
+            "facts_commitment_sha256": "sha256:" + "c" * 64,
+            "operation_sha256": "sha256:" + "d" * 64,
+            "operation_preview": {
+                "connection": "stripe",
+                "method": "POST",
+                "origin": "https://api.stripe.com",
+                "exact_path": "/v1/refunds",
+                "content_type": "application/x-www-form-urlencoded",
+                "body_preview": "amount=4500&charge=ch_1234&reason=requested_by_customer",
+                "operation_sha256": "sha256:" + "d" * 64,
+                "static_headers": {"Stripe-Version": "2024-06-20"},
+            },
+            "dispatch_status": "consumed",
+            "upstream_status": 200,
+            "request_sha256": "sha256:" + "e" * 64,
+        }
+
+        # Verify model serialization round-trips
+        src_obj = AuthoritySourceView.from_dict(sample_source)
+        self.assertEqual(AuthoritySourceView.from_dict(src_obj.to_dict()), src_obj)
+        dlv_obj = AuthorityDeliveryRecord.from_dict(sample_delivery)
+        self.assertEqual(AuthorityDeliveryRecord.from_dict(dlv_obj.to_dict()), dlv_obj)
+        grant_obj = AuthorityGrantView.from_dict(sample_grant)
+        self.assertEqual(AuthorityGrantView.from_dict(grant_obj.to_dict()), grant_obj)
+        trn_obj = AuthorityTransitionRecord.from_dict(sample_transition)
+        self.assertEqual(AuthorityTransitionRecord.from_dict(trn_obj.to_dict()), trn_obj)
+        self.assertEqual(
+            ProcedureAuthorityConfig.from_dict(sample_authority_cfg.to_dict()),
+            sample_authority_cfg,
+        )
+        inv_auth_obj = ProcedureInvocationAuthority.from_dict(sample_inv_authority)
+        self.assertEqual(
+            ProcedureInvocationAuthority.from_dict(inv_auth_obj.to_dict()), inv_auth_obj
+        )
+        self.assertIsInstance(inv_auth_obj.operation_preview, CompiledAuthorityOperationPreview)
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            auth: bool = True,
+            raw_bytes: bool = False,
+            expect_empty: bool = False,
+            timeout: float | None = None,
+        ) -> Any:
+            calls.append(
+                {
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                    "headers": headers,
+                }
+            )
+            if method == "GET" and path == "/authority/sources":
+                return {"sources": [sample_source]}
+            if method == "POST" and path == "/authority/sources":
+                return sample_source
+            if method == "GET" and path == "/authority/sources/asrc_0123456789ab":
+                return {"source": sample_source, "recent_deliveries": [sample_delivery]}
+            if method == "PUT" and path == "/authority/sources/asrc_0123456789ab":
+                return {
+                    **sample_source,
+                    "version": 2,
+                    "status": (body or {}).get("status", "active"),
+                }
+            if method == "POST" and path == "/authority/sources/asrc_0123456789ab/rotate-secret":
+                return {
+                    **sample_source,
+                    "version": 3,
+                    "previous_secret_expires_at": 1797382800,
+                    "signing_secret": "whsec_rotated_secret_987654",
+                }
+            if method == "POST" and path == "/authority/sources/asrc_0123456789ab/test-extract":
+                return {
+                    "valid": True,
+                    "event_type": "charge.dispute.closed",
+                    "external_event_id": "msg_evt_001",
+                    "business_operation_id": "ch_1234",
+                    "facts": {"charge_id": "ch_1234", "max_refund_cents": 5000},
+                    "agent_visible_facts": {"charge_id": "ch_1234", "max_refund_cents": 5000},
+                    "guest_visible_facts": {"charge_id": "ch_1234", "max_refund_cents": 5000},
+                }
+            if method == "POST" and path == "/authority/sources/asrc_0123456789ab/events":
+                return {"accepted": True, "deduplicated": False, "grant": sample_grant}
+            if method == "GET" and path == "/authority/grants":
+                return {"grants": [sample_grant]}
+            if method == "GET" and path == "/authority/grants/agrt_0123456789ab":
+                return {"grant": sample_grant, "transitions": [sample_transition]}
+            if method == "POST" and path == "/authority/grants/agrt_0123456789ab/revoke":
+                return {
+                    "grant": {**sample_grant, "status": "revoked", "revoked_by": "usr-1"},
+                    "cancelled_invocation_id": "pinv_cancelled_1",
+                }
+            if method == "POST" and path == "/authority/grants/agrt_0123456789ab/reconcile":
+                return {
+                    "grant": {
+                        **sample_grant,
+                        "status": "consumed"
+                        if (body or {}).get("action") == "mark_consumed"
+                        else "closed",
+                        "reconcile_note": (body or {}).get("note"),
+                    }
+                }
+            if method == "POST" and path == "/procedures":
+                return {
+                    "procedure": {
+                        "id": "proc_0123456789ab",
+                        "org_id": "org-1",
+                        "slug": "refund-eba",
+                        "name": "Refund",
+                    },
+                    "revision": {
+                        "id": "prev_1",
+                        "procedure_id": "proc_0123456789ab",
+                        "revision": 1,
+                        "fixtures": (body or {}).get("fixtures", []),
+                        "authority": (body or {}).get("authority"),
+                    },
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/revisions":
+                return {
+                    "procedure": {
+                        "id": "proc_0123456789ab",
+                        "org_id": "org-1",
+                        "slug": "refund-eba",
+                        "name": "Refund",
+                        "latest_revision": 2,
+                    },
+                    "revision": {
+                        "id": "prev_2",
+                        "procedure_id": "proc_0123456789ab",
+                        "revision": 2,
+                        "authority": (body or {}).get("authority"),
+                    },
+                }
+            if method == "POST" and path == "/procedures/proc_0123456789ab/test-input":
+                return {
+                    "simulation_run": {
+                        "name": "custom",
+                        "category": "custom",
+                        "passed": True,
+                        "status": "completed",
+                        "duration_ms": 9,
+                    }
+                }
+            if method == "POST" and path == "/procedures/refund-eba/invoke":
+                return {
+                    "invocation_id": "pinv_eba_1",
+                    "procedure_id": "proc_0123456789ab",
+                    "procedure_slug": "refund-eba",
+                    "org_id": "org-1",
+                    "revision": 2,
+                    "input": (body or {}).get("input", {}),
+                    "status": "completed",
+                    "authority": sample_inv_authority,
+                    "receipt_id": "rcpt_eba_1",
+                }
+            if method == "GET" and path == "/receipts/rcpt_eba_1":
+                return {
+                    "id": "rcpt_eba_1",
+                    "org_id": "org-1",
+                    "sandbox_id": "sbx_eba_1",
+                    "trigger": "procedure_execute",
+                    "key_id": "k1",
+                    "payload_sha256": "sha256:abc",
+                    "issued_at": "2026-12-16T00:00:00Z",
+                    "envelope": {"payloadType": "application/vnd.ring0.receipt+json", "payload": "e30=", "signatures": []},
+                    "receipt": {
+                        "procedure": {
+                            "procedure_id": "proc_0123456789ab",
+                            "procedure_slug": "refund-eba",
+                            "revision": 2,
+                            "invocation_id": "pinv_eba_1",
+                            "phase": "execute",
+                            "manifest_sha256": "sha256:" + "a" * 64,
+                            "authority_grant_id": "agrt_0123456789ab",
+                            "authority_source_id": "asrc_0123456789ab",
+                            "authority_source_version": 1,
+                            "authority_facts_commitment": "sha256:" + "c" * 64,
+                            "authority_operation_sha256": "sha256:" + "d" * 64,
+                            "authority_attempt_epoch": 1,
+                            "authority_dispatch_status": "consumed",
+                            "authority_upstream_status": 200,
+                            "authority_request_sha256": "sha256:" + "e" * 64,
+                        }
+                    },
+                }
+            raise AssertionError(f"unexpected {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            sources = self.client.list_authority_sources()
+            self.assertEqual(len(sources), 1)
+            self.assertIsInstance(sources[0], AuthoritySourceView)
+
+            created_src = self.client.create_authority_source(
+                slug="stripe-refund-events",
+                name="Stripe Refund Events",
+                ingest_mode="standard_webhooks",
+                allowed_procedures=[AuthorityPinnedProcedure(procedure_id="proc_0123456789ab")],
+                event_type_field="/type",
+                allowed_event_types=["charge.dispute.closed"],
+                event_id_pointer="@header:webhook-id",
+                business_operation_id_pointer="/data/charge_id",
+                facts_schema=[
+                    AuthorityFactExtractor(
+                        name="charge_id",
+                        pointer="/data/charge_id",
+                        value_type="string",
+                        string_format="id_token",
+                        agent_visible=True,
+                    )
+                ],
+            )
+            self.assertEqual(created_src.signing_secret, "whsec_generated_once_secret_123456")
+
+            fetched_src = self.client.get_authority_source("asrc_0123456789ab")
+            self.assertIsInstance(fetched_src, GetAuthoritySourceResult)
+            self.assertEqual(len(fetched_src.recent_deliveries), 1)
+
+            updated_src = self.client.update_authority_source(
+                "asrc_0123456789ab",
+                status="disabled",
+                event_type_field=None,
+                default_ttl_secs=7200,
+            )
+            self.assertEqual(updated_src.version, 2)
+            self.assertEqual(updated_src.status, "disabled")
+            self.assertIn("event_type_field", calls[-1]["body"])
+            self.assertIsNone(calls[-1]["body"]["event_type_field"])
+
+            rotated = self.client.rotate_authority_source_secret(
+                "asrc_0123456789ab", grace_period_secs=1800
+            )
+            self.assertEqual(rotated.signing_secret, "whsec_rotated_secret_987654")
+            self.assertEqual(calls[-1]["body"]["grace_period_secs"], 1800)
+
+            dry_run = self.client.test_authority_source_extract(
+                "asrc_0123456789ab",
+                {"type": "charge.dispute.closed", "data": {"charge_id": "ch_1234", "amount": 5000}},
+                webhook_id="msg_evt_001",
+            )
+            self.assertIsInstance(dry_run, TestAuthorityExtractResult)
+            self.assertTrue(dry_run.valid)
+            self.assertEqual(dry_run.business_operation_id, "ch_1234")
+
+            minted = self.client.mint_authority_event(
+                "asrc_0123456789ab",
+                {"id": "evt_1", "type": "charge.dispute.closed", "data": {"charge_id": "ch_1234", "amount": 5000}},
+            )
+            self.assertIsInstance(minted, MintAuthorityEventResult)
+            self.assertTrue(minted.accepted)
+            self.assertFalse(minted.deduplicated)
+            self.assertEqual(minted.grant.id if minted.grant else None, "agrt_0123456789ab")
+
+            grants = self.client.list_authority_grants(
+                source_id="asrc_0123456789ab",
+                procedure_id="proc_0123456789ab",
+                status="active",
+                limit=25,
+            )
+            self.assertEqual(len(grants), 1)
+            self.assertEqual(
+                calls[-1]["query"],
+                {
+                    "source_id": "asrc_0123456789ab",
+                    "procedure_id": "proc_0123456789ab",
+                    "status": "active",
+                    "limit": 25,
+                },
+            )
+
+            fetched_grant = self.client.get_authority_grant("agrt_0123456789ab")
+            self.assertIsInstance(fetched_grant, GetAuthorityGrantResult)
+            self.assertEqual(len(fetched_grant.transitions or []), 1)
+
+            revoked = self.client.revoke_authority_grant(
+                "agrt_0123456789ab", reason="customer_withdrew_request"
+            )
+            self.assertIsInstance(revoked, RevokeAuthorityGrantResult)
+            self.assertEqual(revoked.grant.status, "revoked")
+            self.assertEqual(revoked.cancelled_invocation_id, "pinv_cancelled_1")
+
+            reconciled = self.client.reconcile_authority_grant(
+                "agrt_0123456789ab",
+                "mark_consumed",
+                note="Verified refund re_999 in Stripe dashboard",
+            )
+            self.assertIsInstance(reconciled, ReconcileAuthorityGrantResult)
+            self.assertEqual(reconciled.grant.status, "consumed")
+            self.assertEqual(
+                reconciled.grant.reconcile_note,
+                "Verified refund re_999 in Stripe dashboard",
+            )
+
+            created_proc = self.client.create_procedure(
+                slug="refund-eba",
+                name="Refund",
+                description="Authority-bound refund",
+                source_go="package procedure\n",
+                input_schema={"type": "object"},
+                output_schema={"type": "object"},
+                fixtures=[
+                    ProcedureFixture(
+                        name="with_grant",
+                        input={"refund_cents": 4500},
+                        authority_grant=AuthorityFixtureGrant(
+                            source_id="asrc_0123456789ab",
+                            event_type="charge.dispute.closed",
+                            facts={"charge_id": "ch_1234", "max_refund_cents": 5000},
+                        ),
+                    )
+                ],
+                authority=sample_authority_cfg,
+            )
+            self.assertIsNotNone(created_proc.revision.authority)
+            self.assertTrue(created_proc.revision.authority.require_grant)
+            self.assertEqual(
+                created_proc.revision.fixtures[0].authority_grant.source_id,
+                "asrc_0123456789ab",
+            )
+
+            revised_proc = self.client.create_procedure_revision(
+                "proc_0123456789ab",
+                summary="Tighten authority operation",
+                source_go="package procedure\n// v2\n",
+                authority=sample_authority_cfg,
+            )
+            self.assertEqual(revised_proc.revision.authority.operation.method, "POST")
+
+            sim_run = self.client.test_procedure_input(
+                "proc_0123456789ab",
+                {"refund_cents": 4500},
+                authority_grant=AuthorityFixtureGrant(
+                    source_slug="stripe-refund-events",
+                    facts={"charge_id": "ch_1234", "max_refund_cents": 5000},
+                ),
+            )
+            self.assertTrue(sim_run.passed)
+            self.assertEqual(
+                calls[-1]["body"]["authority_grant"]["source_slug"],
+                "stripe-refund-events",
+            )
+
+            inv = self.client.invoke_procedure(
+                "refund-eba",
+                {"refund_cents": 4500},
+                idempotency_key="eba-inv-1",
+                grant_id="agrt_0123456789ab",
+            )
+            self.assertEqual(calls[-1]["body"]["grant_id"], "agrt_0123456789ab")
+            self.assertIsNotNone(inv.authority)
+            self.assertEqual(inv.authority.grant_id, "agrt_0123456789ab")
+            self.assertEqual(inv.authority.operation_preview.exact_path, "/v1/refunds")
+            self.assertEqual(inv.authority.dispatch_status, "consumed")
+
+            rcpt = self.client.get_receipt("rcpt_eba_1")
+            self.assertIsInstance(rcpt.procedure, ReceiptProcedureMetadata)
+            self.assertEqual(rcpt.procedure.authority_grant_id, "agrt_0123456789ab")
+            self.assertEqual(rcpt.procedure.authority_upstream_status, 200)
+            self.assertEqual(
+                ReceiptProcedureMetadata.from_dict(rcpt.procedure.to_dict()),
+                rcpt.procedure,
+            )
+
+            with self.assertRaises(Ring0Error) as ctx:
+                self.client.get_authority_source("../secrets")
+            self.assertEqual(ctx.exception.code, "invalid_argument")
+
+            with self.assertRaises(Ring0Error) as ctx:
+                self.client.get_authority_grant("../other")
+            self.assertEqual(ctx.exception.code, "invalid_argument")
+
+        visited = {(c["method"], c["path"]) for c in calls}
+        for expected in [
+            ("GET", "/authority/sources"),
+            ("POST", "/authority/sources"),
+            ("GET", "/authority/sources/asrc_0123456789ab"),
+            ("PUT", "/authority/sources/asrc_0123456789ab"),
+            ("POST", "/authority/sources/asrc_0123456789ab/rotate-secret"),
+            ("POST", "/authority/sources/asrc_0123456789ab/test-extract"),
+            ("POST", "/authority/sources/asrc_0123456789ab/events"),
+            ("GET", "/authority/grants"),
+            ("GET", "/authority/grants/agrt_0123456789ab"),
+            ("POST", "/authority/grants/agrt_0123456789ab/revoke"),
+            ("POST", "/authority/grants/agrt_0123456789ab/reconcile"),
+        ]:
+            self.assertIn(expected, visited)
+
+    def test_sandbox_deletion_protection_is_read_only(self) -> None:
+        from ring0_sdk.models import Sandbox
+
+        base = {
+            "id": "sbx-dp",
+            "size": "micro",
+            "region": "us-east",
+            "state": "running",
+            "nested_kvm": False,
+            "generation": 1,
+            "node_id": "n-1",
+            "ssh_command": "ring0 ssh sbx-dp",
+            "preview_base_url": "https://on.ring0.run/s/sbx-dp",
+            "idle_hibernate_secs": 0,
+            "hard_ttl_secs": 86400,
+            "last_state_change_unix": 0,
+            "created_at": "2026-12-19T00:00:00Z",
+        }
+        self.assertFalse(Sandbox.from_dict(base).deletion_protection)
+        self.assertTrue(Sandbox.from_dict({**base, "deletion_protection": True}).deletion_protection)
+        self.assertFalse(hasattr(self.client, "set_deletion_protection"))
+        self.assertFalse(hasattr(self.client, "set_sandbox_deletion_protection"))
 
 
 if __name__ == "__main__":

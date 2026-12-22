@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import base64
+import datetime
+import email.utils
 import http.client
 import json
+import math
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Any, Literal, Mapping, overload
 
 from .models import (
     ApiKeyView,
     AuditLogRecord,
+    AuthorityFactExtractor,
+    AuthorityFixtureGrant,
+    AuthorityGrantView,
+    AuthorityPinnedProcedure,
+    AuthoritySourceView,
     BalanceSummary,
     BillingPlansResult,
     BillingSessionUrlResult,
@@ -41,11 +51,15 @@ from .models import (
     ExecResult,
     FlushVcrResult,
     FreezeDebugResult,
+    GetAuthorityGrantResult,
+    GetAuthoritySourceResult,
+    GetProcedureResult,
     GetTemplateResult,
     HealthStatus,
     HibernateResult,
     ListCheckpointsResult,
     ListTemplatesResult,
+    MintAuthorityEventResult,
     NetworkPolicy,
     NetworkPolicyObservationResult,
     NetworkPolicyResult,
@@ -55,31 +69,45 @@ from .models import (
     OrgSummaryView,
     PendingApproval,
     PreviewTokenResult,
+    ProcedureAuthorityConfig,
+    ProcedureCapability,
+    ProcedureFixture,
+    ProcedureInvocationRecord,
+    ProcedurePolicy,
+    ProcedureRecord,
+    ProcedureRevisionResult,
+    ProcedureSingleSimResult,
     PromoteRaceResult,
     RaceDiffsResult,
     RaceView,
     ReadFileResult,
     ReceiptJwks,
+    ReconcileAuthorityGrantResult,
     ResetDoomLoopResult,
     ResizeResult,
     ResolveApprovalResult,
+    RevokeAuthorityGrantResult,
     RevokeOAuthGrantResult,
     RewindResult,
     RunOutputResult,
     RunStatus,
     Sandbox,
     SandboxMetricsResult,
+    SaveProcedureTestCaseResult,
     Schedule,
     ScreenshotResult,
     SecretView,
     SignedExecutionReceipt,
+    SimulateProcedureResult,
     SlackApprovalsResult,
     Snapshot,
     SshKeyView,
     StackServiceSpec,
     StackView,
     StopResult,
+    SubmitProcedureResult,
     TemplateRecord,
+    TestAuthorityExtractResult,
     TestSlackApprovalsResult,
     VcrEntry,
     VerifyReceiptResult,
@@ -96,6 +124,7 @@ from .models import (
 
 DEFAULT_API_URL = "https://api.ring0.run"
 DEFAULT_EDGE_URL = "https://on.ring0.run"
+_UNSET: Any = object()
 
 
 class Ring0Error(Exception):
@@ -110,6 +139,7 @@ class Ring0Error(Exception):
         body: Any = None,
         method: str | None = None,
         path: str | None = None,
+        retry_after_secs: float | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -117,6 +147,42 @@ class Ring0Error(Exception):
         self.body = body
         self.method = method
         self.path = path
+        self.retry_after_secs = retry_after_secs
+
+
+_RETRYABLE_SERVER_STATUS = frozenset({502, 503, 504})
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+_DEFAULT_MAX_RETRY_DELAY_SECS = 60.0
+_NUMERIC_RETRY_AFTER_RE = re.compile(r"^\d+(?:\.\d+)?$")
+
+
+def _parse_retry_after_header(value: str | None, *, now: float | None = None) -> float | None:
+    if not value:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if _NUMERIC_RETRY_AFTER_RE.match(trimmed):
+        secs = float(trimmed)
+        return secs if math.isfinite(secs) and secs >= 0 else None
+    try:
+        dt = email.utils.parsedate_to_datetime(trimmed)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    now_ts = time.time() if now is None else now
+    return max(0.0, dt.timestamp() - now_ts)
+
+
+def _parse_retry_after_body(parsed: Any) -> float | None:
+    if isinstance(parsed, dict):
+        val = parsed.get("retry_after_secs")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val >= 0:
+            return float(val)
+    return None
 
 
 def _normalize_api_base(url: str) -> str:
@@ -175,6 +241,29 @@ def _policy_to_dict(policy: NetworkPolicy | Mapping[str, Any] | None) -> dict[st
     return dict(policy)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so Bearer API keys are never forwarded to another host or downgraded."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirect ({code}) is not permitted by Ring0Client",
+            headers,
+            fp,
+        )
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    h = hostname.strip().lower().strip("[]")
+    return h in ("localhost", "127.0.0.1", "::1") or h.startswith("127.")
+
+
 class Ring0Client:
     """Synchronous zero-dependency Python 3.10+ client for the ring0.run Control Plane API (`/api/v1`)."""
 
@@ -185,11 +274,23 @@ class Ring0Client:
         edge_url: str | None = None,
         api_key: str | None = None,
         timeout: float = 60.0,
+        retry_attempts: int = 3,
+        retry_base_secs: float = 0.5,
+        max_retry_delay_secs: float = _DEFAULT_MAX_RETRY_DELAY_SECS,
     ) -> None:
         self.api_url = _normalize_api_base(api_url or os.environ.get("RING0_API_URL", DEFAULT_API_URL))
         self.edge_url = _normalize_edge_base(edge_url or os.environ.get("RING0_EDGE_URL", DEFAULT_EDGE_URL))
         self.api_key = api_key if api_key is not None else os.environ.get("RING0_API_KEY", "")
+        parsed_api = urllib.parse.urlparse(self.api_url)
+        if self.api_key and parsed_api.scheme == "http" and not _is_loopback_host(parsed_api.hostname):
+            raise Ring0Error(
+                f"Refusing to send API key over non-loopback plaintext HTTP URL: {self.api_url}",
+                code="insecure_api_url",
+            )
         self.timeout = timeout
+        self.retry_attempts = max(1, int(retry_attempts))
+        self.retry_base_secs = max(0.001, float(retry_base_secs))
+        self.max_retry_delay_secs = max(0.0, float(max_retry_delay_secs))
 
     def preview_url(self, sandbox_id: str, port: int, subpath: str = "") -> str:
         """Build the Wake-on-HTTP/WebSocket preview URL for a sandbox port."""
@@ -213,6 +314,7 @@ class Ring0Client:
         raw_bytes: bool = False,
         expect_empty: bool = False,
         timeout: float | None = None,
+        retry: bool | None = None,
     ) -> Any:
         url = f"{self.api_url}/api/v1{path}"
         if query:
@@ -220,76 +322,111 @@ class Ring0Client:
             if filtered:
                 url = f"{url}?{urllib.parse.urlencode(filtered)}"
 
-        req_headers: dict[str, str] = {"User-Agent": "ring0-sdk-python/0.10.0"}  # x-release-please-version
+        req_headers: dict[str, str] = {}
         if headers:
             req_headers.update(headers)
+        if not any(k.lower() == "user-agent" for k in req_headers):
+            req_headers["User-Agent"] = "ring0-sdk-python/0.11.0"  # x-release-please-version
         if auth and self.api_key:
             req_headers["Authorization"] = f"Bearer {self.api_key}"
 
         data: bytes | None = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            req_headers.setdefault("Content-Type", "application/json")
+            if not any(k.lower() == "content-type" for k in req_headers):
+                req_headers["Content-Type"] = "application/json"
 
-        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
         eff_timeout = self.timeout if timeout is None else timeout
+        eff_retry = (
+            retry
+            if retry is not None
+            else (
+                method.upper() in _IDEMPOTENT_METHODS
+                or any(k.lower() == "idempotency-key" for k in req_headers)
+            )
+        )
 
-        try:
-            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                status = resp.status
-                payload = resp.read()
-        except urllib.error.HTTPError as exc:
-            with exc:
-                raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-            parsed: Any = None
+        status = 0
+        payload = b""
+        for attempt in range(self.retry_attempts):
+            req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
             try:
-                parsed = json.loads(raw_err) if raw_err else None
-            except json.JSONDecodeError:
-                parsed = None
-            code = (
-                str(parsed["error"])
-                if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
-                else f"http_{exc.code}"
-            )
-            msg = (
-                str(parsed["message"])
-                if isinstance(parsed, dict) and isinstance(parsed.get("message"), str)
-                else (raw_err or exc.reason or f"HTTP {exc.code}")
-            )
-            raise Ring0Error(
-                f"ring0 API error ({exc.code} {code}): {msg}",
-                status=exc.code,
-                code=code,
-                body=parsed if parsed is not None else raw_err,
-                method=method,
-                path=path,
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise Ring0Error(
-                f"Network request failed ({method} {path}): {exc.reason}",
-                status=0,
-                code="timeout" if isinstance(exc.reason, TimeoutError) else "network_error",
-                method=method,
-                path=path,
-            ) from exc
-        except TimeoutError as exc:
-            # Read timeouts surface from getresponse()/read() unwrapped by urllib.
-            raise Ring0Error(
-                f"Request timed out after {eff_timeout}s ({method} {path})",
-                status=0,
-                code="timeout",
-                method=method,
-                path=path,
-            ) from exc
-        except (OSError, http.client.HTTPException) as exc:
-            # Dropped connections (RemoteDisconnected, ConnectionResetError, IncompleteRead).
-            raise Ring0Error(
-                f"Network request failed ({method} {path}): {exc!r}",
-                status=0,
-                code="network_error",
-                method=method,
-                path=path,
-            ) from exc
+                with _NO_REDIRECT_OPENER.open(req, timeout=eff_timeout) as resp:
+                    status = resp.status
+                    payload = resp.read()
+                break
+            except urllib.error.HTTPError as exc:
+                raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                with exc:
+                    raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+                parsed: Any = None
+                try:
+                    parsed = json.loads(raw_err) if raw_err else None
+                except json.JSONDecodeError:
+                    parsed = None
+                retry_after_secs = _parse_retry_after_header(raw_retry_after)
+                if retry_after_secs is None:
+                    retry_after_secs = _parse_retry_after_body(parsed)
+
+                if attempt + 1 < self.retry_attempts:
+                    if exc.code == 429 and retry_after_secs is not None:
+                        delay_secs = min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
+                        time.sleep(delay_secs)
+                        continue
+                    if eff_retry and exc.code in _RETRYABLE_SERVER_STATUS:
+                        delay_secs = (
+                            min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
+                            if retry_after_secs is not None
+                            else min(self.retry_base_secs * (2 ** attempt), 10.0)
+                        )
+                        time.sleep(delay_secs)
+                        continue
+
+                code = (
+                    str(parsed["error"])
+                    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
+                    else f"http_{exc.code}"
+                )
+                msg = (
+                    str(parsed["message"])
+                    if isinstance(parsed, dict) and isinstance(parsed.get("message"), str)
+                    else (raw_err or exc.reason or f"HTTP {exc.code}")
+                )
+                raise Ring0Error(
+                    f"ring0 API error ({exc.code} {code}): {msg}",
+                    status=exc.code,
+                    code=code,
+                    body=parsed if parsed is not None else raw_err,
+                    method=method,
+                    path=path,
+                    retry_after_secs=retry_after_secs,
+                ) from exc
+            except urllib.error.URLError as exc:
+                raise Ring0Error(
+                    f"Network request failed ({method} {path}): {exc.reason}",
+                    status=0,
+                    code="timeout" if isinstance(exc.reason, TimeoutError) else "network_error",
+                    method=method,
+                    path=path,
+                ) from exc
+            except TimeoutError as exc:
+                # Read timeouts surface from getresponse()/read() unwrapped by urllib.
+                raise Ring0Error(
+                    f"Request timed out after {eff_timeout}s ({method} {path})",
+                    status=0,
+                    code="timeout",
+                    method=method,
+                    path=path,
+                ) from exc
+            except (OSError, http.client.HTTPException) as exc:
+                # Dropped connections (RemoteDisconnected, ConnectionResetError, IncompleteRead).
+                raise Ring0Error(
+                    f"Network request failed ({method} {path}): {exc!r}",
+                    status=0,
+                    code="network_error",
+                    method=method,
+                    path=path,
+                ) from exc
 
         if expect_empty or status == 204:
             return None
@@ -327,10 +464,6 @@ class Ring0Client:
         """GET /api/v1/console/overview."""
         data = self._request("GET", "/console/overview")
         return ConsoleOverview.from_dict(data)
-
-    def get_demo_info(self) -> dict[str, Any]:
-        """POST /api/v1/demo returns information only. Use the Console to run a demo."""
-        return self._request("POST", "/demo", body={"action": "info"})
 
     def get_billing_plans(self) -> BillingPlansResult:
         """GET /api/v1/billing/plans (unauthenticated)."""
@@ -424,7 +557,8 @@ class Ring0Client:
             payload["rewind_buffer_size"] = int(rewind_buffer_size)
         if auto_checkpoint_on_exec is not None:
             payload["auto_checkpoint_on_exec"] = bool(auto_checkpoint_on_exec)
-        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        effective_key = idempotency_key or str(uuid.uuid4())
+        headers = {"Idempotency-Key": effective_key}
         data = self._request("POST", "/sandboxes", body=payload, headers=headers)
         return Sandbox.from_dict(data)
 
@@ -1824,6 +1958,8 @@ class Ring0Client:
         *,
         freeze_on_failure: bool | None = None,
         freeze_ttl_hours: int | None = None,
+        allow_public_repos: bool | None = None,
+        allow_fork_prs: bool | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/integrations/github-actions."""
         body = dict(payload)
@@ -1831,6 +1967,10 @@ class Ring0Client:
             body["freeze_on_failure"] = bool(freeze_on_failure)
         if freeze_ttl_hours is not None:
             body["freeze_ttl_hours"] = int(freeze_ttl_hours)
+        if allow_public_repos is not None:
+            body["allow_public_repos"] = bool(allow_public_repos)
+        if allow_fork_prs is not None:
+            body["allow_fork_prs"] = bool(allow_fork_prs)
         return dict(self._request("POST", "/integrations/github-actions", body=body) or {})
 
     def get_github_actions_integration(self, integration_id: str) -> dict[str, Any]:
@@ -1846,6 +1986,8 @@ class Ring0Client:
         *,
         freeze_on_failure: bool | None = None,
         freeze_ttl_hours: int | None = None,
+        allow_public_repos: bool | None = None,
+        allow_fork_prs: bool | None = None,
     ) -> dict[str, Any]:
         """PATCH /api/v1/integrations/github-actions/{id}."""
         body = dict(payload)
@@ -1853,6 +1995,10 @@ class Ring0Client:
             body["freeze_on_failure"] = bool(freeze_on_failure)
         if freeze_ttl_hours is not None:
             body["freeze_ttl_hours"] = int(freeze_ttl_hours)
+        if allow_public_repos is not None:
+            body["allow_public_repos"] = bool(allow_public_repos)
+        if allow_fork_prs is not None:
+            body["allow_fork_prs"] = bool(allow_fork_prs)
         return dict(
             self._request(
                 "PATCH",
@@ -2074,6 +2220,8 @@ class Ring0Client:
         runner_group_id: int | None = None,
         runner_version: str | None = None,
         auto_terminate_on_complete: bool | None = None,
+        allow_public_repos: bool | None = None,
+        allow_fork_prs: bool | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/integrations/github-app/installations/link."""
         payload: dict[str, Any] = {"installation_id": int(installation_id)}
@@ -2101,6 +2249,10 @@ class Ring0Client:
             payload["runner_version"] = runner_version
         if auto_terminate_on_complete is not None:
             payload["auto_terminate_on_complete"] = bool(auto_terminate_on_complete)
+        if allow_public_repos is not None:
+            payload["allow_public_repos"] = bool(allow_public_repos)
+        if allow_fork_prs is not None:
+            payload["allow_fork_prs"] = bool(allow_fork_prs)
         return dict(
             self._request("POST", "/integrations/github-app/installations/link", body=payload) or {}
         )
@@ -2501,3 +2653,660 @@ class Ring0Client:
     def delete_eval(self, eval_id: str) -> dict[str, Any]:
         """DELETE /api/v1/evals/{eval_id}."""
         return dict(self._request("DELETE", f"/evals/{_quote(eval_id)}") or {})
+
+    # ------------------------------------------------------------------
+    # Procedures
+    # ------------------------------------------------------------------
+
+    def list_procedures(
+        self,
+        *,
+        status: str | None = None,
+        limit: int | None = None,
+    ) -> list[ProcedureRecord]:
+        """GET /api/v1/procedures."""
+        query: dict[str, Any] = {}
+        if status is not None:
+            query["status"] = status
+        if limit is not None:
+            query["limit"] = int(limit)
+        data = self._request("GET", "/procedures", query=query or None)
+        items = data.get("procedures", []) if isinstance(data, Mapping) else (data or [])
+        return [ProcedureRecord.from_dict(item) for item in items if isinstance(item, Mapping)]
+
+    def create_procedure(
+        self,
+        *,
+        slug: str,
+        name: str,
+        description: str,
+        source_go: str,
+        input_schema: Mapping[str, Any],
+        output_schema: Mapping[str, Any],
+        requested_capabilities: list[ProcedureCapability | Mapping[str, Any]] | None = None,
+        fixtures: list[ProcedureFixture | Mapping[str, Any]] | None = None,
+        policy: ProcedurePolicy | Mapping[str, Any] | None = None,
+        authority: ProcedureAuthorityConfig | Mapping[str, Any] | None = None,
+    ) -> ProcedureRevisionResult:
+        """POST /api/v1/procedures."""
+        payload: dict[str, Any] = {
+            "slug": slug,
+            "name": name,
+            "description": description,
+            "source_go": source_go,
+            "input_schema": dict(input_schema),
+            "output_schema": dict(output_schema),
+        }
+        if requested_capabilities is not None:
+            payload["requested_capabilities"] = [
+                c.to_dict() if isinstance(c, ProcedureCapability) else dict(c)
+                for c in requested_capabilities
+            ]
+        if fixtures is not None:
+            payload["fixtures"] = [
+                f.to_dict() if isinstance(f, ProcedureFixture) else dict(f)
+                for f in fixtures
+            ]
+        if policy is not None:
+            payload["policy"] = (
+                policy.to_dict() if isinstance(policy, ProcedurePolicy) else dict(policy)
+            )
+        if authority is not None:
+            payload["authority"] = (
+                authority.to_dict()
+                if isinstance(authority, ProcedureAuthorityConfig)
+                else dict(authority)
+            )
+        data = self._request("POST", "/procedures", body=payload)
+        return ProcedureRevisionResult.from_dict(data or {})
+
+    def get_procedure(self, procedure_id: str) -> GetProcedureResult:
+        """GET /api/v1/procedures/{procedure_id}."""
+        data = self._request("GET", f"/procedures/{_quote(procedure_id)}")
+        return GetProcedureResult.from_dict(data or {})
+
+    def create_procedure_revision(
+        self,
+        procedure_id: str,
+        *,
+        summary: str,
+        source_go: str,
+        input_schema: Mapping[str, Any] | None = None,
+        output_schema: Mapping[str, Any] | None = None,
+        requested_capabilities: list[ProcedureCapability | Mapping[str, Any]] | None = None,
+        fixtures: list[ProcedureFixture | Mapping[str, Any]] | None = None,
+        authority: ProcedureAuthorityConfig | Mapping[str, Any] | None = None,
+    ) -> ProcedureRevisionResult:
+        """POST /api/v1/procedures/{procedure_id}/revisions."""
+        payload: dict[str, Any] = {
+            "summary": summary,
+            "source_go": source_go,
+        }
+        if input_schema is not None:
+            payload["input_schema"] = dict(input_schema)
+        if output_schema is not None:
+            payload["output_schema"] = dict(output_schema)
+        if requested_capabilities is not None:
+            payload["requested_capabilities"] = [
+                c.to_dict() if isinstance(c, ProcedureCapability) else dict(c)
+                for c in requested_capabilities
+            ]
+        if fixtures is not None:
+            payload["fixtures"] = [
+                f.to_dict() if isinstance(f, ProcedureFixture) else dict(f)
+                for f in fixtures
+            ]
+        if authority is not None:
+            payload["authority"] = (
+                authority.to_dict()
+                if isinstance(authority, ProcedureAuthorityConfig)
+                else dict(authority)
+            )
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/revisions",
+            body=payload,
+        )
+        return ProcedureRevisionResult.from_dict(data or {})
+
+    def simulate_procedure(
+        self,
+        procedure_id: str,
+        *,
+        revision: int | None = None,
+        run_adversarial: bool | None = None,
+    ) -> SimulateProcedureResult:
+        """POST /api/v1/procedures/{procedure_id}/simulate."""
+        payload: dict[str, Any] = {}
+        if revision is not None:
+            payload["revision"] = int(revision)
+        if run_adversarial is not None:
+            payload["run_adversarial"] = bool(run_adversarial)
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/simulate",
+            body=payload,
+            timeout=max(self.timeout, 180.0),
+        )
+        return SimulateProcedureResult.from_dict(data or {})
+
+    def submit_procedure_for_approval(
+        self,
+        procedure_id: str,
+        *,
+        revision: int | None = None,
+    ) -> SubmitProcedureResult:
+        """POST /api/v1/procedures/{procedure_id}/submit."""
+        payload: dict[str, Any] = {}
+        if revision is not None:
+            payload["revision"] = int(revision)
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/submit",
+            body=payload,
+        )
+        return SubmitProcedureResult.from_dict(data or {})
+
+    def test_procedure_input(
+        self,
+        procedure_id: str,
+        input: Mapping[str, Any],
+        *,
+        revision: int | None = None,
+        simulate_decision: str | None = None,
+        simulate_drift: bool | None = None,
+        simulate_outbox_failure: bool | None = None,
+        fixtures_override: list[ProcedureFixture | Mapping[str, Any]] | None = None,
+        authority_grant: AuthorityFixtureGrant | Mapping[str, Any] | None = None,
+    ) -> ProcedureSingleSimResult:
+        """POST /api/v1/procedures/{procedure_id}/test-input."""
+        payload: dict[str, Any] = {"input": dict(input)}
+        if revision is not None:
+            payload["revision"] = int(revision)
+        if simulate_decision is not None:
+            payload["simulate_decision"] = simulate_decision
+        if simulate_drift is not None:
+            payload["simulate_drift"] = bool(simulate_drift)
+        if simulate_outbox_failure is not None:
+            payload["simulate_outbox_failure"] = bool(simulate_outbox_failure)
+        if fixtures_override is not None:
+            payload["fixtures_override"] = [
+                f.to_dict() if isinstance(f, ProcedureFixture) else dict(f)
+                for f in fixtures_override
+            ]
+        if authority_grant is not None:
+            payload["authority_grant"] = (
+                authority_grant.to_dict()
+                if isinstance(authority_grant, AuthorityFixtureGrant)
+                else dict(authority_grant)
+            )
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/test-input",
+            body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
+        raw = (
+            data.get("simulation_run")
+            if isinstance(data, Mapping) and "simulation_run" in data
+            else data
+        )
+        return ProcedureSingleSimResult.from_dict(raw or {})
+
+    def save_procedure_test_case(
+        self,
+        procedure_id: str,
+        *,
+        name: str,
+        input: Mapping[str, Any],
+        expected_status: str,
+        expected_decision: str | None = None,
+        simulate_decision: str | None = None,
+        simulate_drift: bool | None = None,
+    ) -> SaveProcedureTestCaseResult:
+        """POST /api/v1/procedures/{procedure_id}/test-cases."""
+        payload: dict[str, Any] = {
+            "name": name,
+            "input": dict(input),
+            "expected_status": expected_status,
+        }
+        if expected_decision is not None:
+            payload["expected_decision"] = expected_decision
+        if simulate_decision is not None:
+            payload["simulate_decision"] = simulate_decision
+        if simulate_drift is not None:
+            payload["simulate_drift"] = bool(simulate_drift)
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/test-cases",
+            body=payload,
+        )
+        return SaveProcedureTestCaseResult.from_dict(data or {})
+
+    def approve_procedure(
+        self,
+        procedure_id: str,
+        action: str = "approve",
+        *,
+        revision: int | None = None,
+        note: str | None = None,
+        authorized_capabilities: list[ProcedureCapability | Mapping[str, Any]] | None = None,
+    ) -> ProcedureRevisionResult:
+        """POST /api/v1/procedures/{procedure_id}/approve."""
+        payload: dict[str, Any] = {"action": action}
+        if revision is not None:
+            payload["revision"] = int(revision)
+        if note is not None:
+            payload["note"] = note
+        if authorized_capabilities is not None:
+            payload["authorized_capabilities"] = [
+                c.to_dict() if isinstance(c, ProcedureCapability) else dict(c)
+                for c in authorized_capabilities
+            ]
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/approve",
+            body=payload,
+        )
+        return ProcedureRevisionResult.from_dict(data or {})
+
+    def update_procedure_policy(
+        self,
+        procedure_id: str,
+        *,
+        status: str | None = None,
+        auto_approve_max: int | None = _UNSET,
+        policy_field: str | None = _UNSET,
+        daily_value_cap: int | None = _UNSET,
+        max_pending_approvals: int | None = None,
+        rate_limit_per_hour: int | None = None,
+        concurrency_limit: int | None = None,
+        concurrency_key: str | None = _UNSET,
+        max_phase_duration_secs: int | None = None,
+        approval_timeout_secs: int | None = None,
+        require_approval_always: bool | None = None,
+        allowed_caller_key_ids: list[str] | None = None,
+    ) -> ProcedureRecord:
+        """PUT /api/v1/procedures/{procedure_id}/policy."""
+        payload: dict[str, Any] = {}
+        if status is not None:
+            payload["status"] = status
+        if auto_approve_max is not _UNSET:
+            payload["auto_approve_max"] = int(auto_approve_max) if auto_approve_max is not None else None
+        if policy_field is not _UNSET:
+            payload["policy_field"] = policy_field
+        if daily_value_cap is not _UNSET:
+            payload["daily_value_cap"] = int(daily_value_cap) if daily_value_cap is not None else None
+        if max_pending_approvals is not None:
+            payload["max_pending_approvals"] = int(max_pending_approvals)
+        if rate_limit_per_hour is not None:
+            payload["rate_limit_per_hour"] = int(rate_limit_per_hour)
+        if concurrency_limit is not None:
+            payload["concurrency_limit"] = int(concurrency_limit)
+        if concurrency_key is not _UNSET:
+            payload["concurrency_key"] = concurrency_key
+        if max_phase_duration_secs is not None:
+            payload["max_phase_duration_secs"] = int(max_phase_duration_secs)
+        if approval_timeout_secs is not None:
+            payload["approval_timeout_secs"] = int(approval_timeout_secs)
+        if require_approval_always is not None:
+            payload["require_approval_always"] = bool(require_approval_always)
+        if allowed_caller_key_ids is not None:
+            payload["allowed_caller_key_ids"] = list(allowed_caller_key_ids)
+        data = self._request(
+            "PUT",
+            f"/procedures/{_quote(procedure_id)}/policy",
+            body=payload,
+        )
+        raw = data.get("procedure") if isinstance(data, Mapping) and "procedure" in data else data
+        return ProcedureRecord.from_dict(raw or {})
+
+    def invoke_procedure(
+        self,
+        procedure_id: str,
+        input: Mapping[str, Any],
+        *,
+        revision: int | None = None,
+        idempotency_key: str | None = None,
+        grant_id: str | None = None,
+    ) -> ProcedureInvocationRecord:
+        """POST /api/v1/procedures/{procedure_id}/invoke."""
+        payload: dict[str, Any] = {"input": dict(input)}
+        if revision is not None:
+            payload["revision"] = int(revision)
+        if idempotency_key is not None:
+            payload["idempotency_key"] = idempotency_key
+        if grant_id is not None:
+            payload["grant_id"] = grant_id
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/invoke",
+            body=payload,
+            headers=headers,
+            timeout=max(self.timeout, 120.0),
+        )
+        raw = data.get("invocation") if isinstance(data, Mapping) and "invocation" in data else data
+        return ProcedureInvocationRecord.from_dict(raw or {})
+
+    def list_procedure_invocations(
+        self,
+        procedure_id: str,
+        *,
+        status: str | None = None,
+        limit: int | None = None,
+    ) -> list[ProcedureInvocationRecord]:
+        """GET /api/v1/procedures/{procedure_id}/invocations."""
+        query: dict[str, Any] = {}
+        if status is not None:
+            query["status"] = status
+        if limit is not None:
+            query["limit"] = int(limit)
+        data = self._request(
+            "GET",
+            f"/procedures/{_quote(procedure_id)}/invocations",
+            query=query or None,
+        )
+        items = data.get("invocations", []) if isinstance(data, Mapping) else (data or [])
+        return [
+            ProcedureInvocationRecord.from_dict(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
+
+    def get_procedure_invocation(
+        self,
+        procedure_id: str,
+        invocation_id: str,
+    ) -> ProcedureInvocationRecord:
+        """GET /api/v1/procedures/{procedure_id}/invocations/{invocation_id}."""
+        data = self._request(
+            "GET",
+            f"/procedures/{_quote(procedure_id)}/invocations/{_quote(invocation_id)}",
+        )
+        raw = data.get("invocation") if isinstance(data, Mapping) and "invocation" in data else data
+        return ProcedureInvocationRecord.from_dict(raw or {})
+
+    def decide_procedure_approval(
+        self,
+        procedure_id: str,
+        invocation_id: str,
+        decision: str,
+        *,
+        note: str | None = None,
+    ) -> ProcedureInvocationRecord:
+        """POST /api/v1/procedures/{procedure_id}/invocations/{invocation_id}/decide."""
+        payload: dict[str, Any] = {"decision": decision}
+        if note is not None:
+            payload["note"] = note
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/invocations/{_quote(invocation_id)}/decide",
+            body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
+        raw = data.get("invocation") if isinstance(data, Mapping) and "invocation" in data else data
+        return ProcedureInvocationRecord.from_dict(raw or {})
+
+    def act_on_procedure_invocation(
+        self,
+        procedure_id: str,
+        invocation_id: str,
+        action: str,
+        *,
+        note: str | None = None,
+    ) -> ProcedureInvocationRecord:
+        """POST /api/v1/procedures/{procedure_id}/invocations/{invocation_id}/action."""
+        payload: dict[str, Any] = {"action": action}
+        if note is not None:
+            payload["note"] = note
+        data = self._request(
+            "POST",
+            f"/procedures/{_quote(procedure_id)}/invocations/{_quote(invocation_id)}/action",
+            body=payload,
+            timeout=max(self.timeout, 120.0),
+        )
+        raw = data.get("invocation") if isinstance(data, Mapping) and "invocation" in data else data
+        return ProcedureInvocationRecord.from_dict(raw or {})
+
+    # ------------------------------------------------------------------
+    # Event-Bound Authority
+    # ------------------------------------------------------------------
+
+    def list_authority_sources(self) -> list[AuthoritySourceView]:
+        """GET /api/v1/authority/sources."""
+        data = self._request("GET", "/authority/sources")
+        items = data.get("sources", []) if isinstance(data, Mapping) else (data or [])
+        return [
+            AuthoritySourceView.from_dict(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
+
+    def create_authority_source(
+        self,
+        *,
+        slug: str,
+        name: str,
+        ingest_mode: str,
+        allowed_procedures: list[AuthorityPinnedProcedure | Mapping[str, Any]],
+        event_id_pointer: str,
+        business_operation_id_pointer: str,
+        description: str = "",
+        authority_namespace: str | None = None,
+        event_type_field: str | None = None,
+        allowed_event_types: list[str] | None = None,
+        facts_schema: list[AuthorityFactExtractor | Mapping[str, Any]] | None = None,
+        default_ttl_secs: int | None = None,
+        max_mints_per_hour: int | None = None,
+        max_active_grants: int | None = None,
+        signing_secret: str | None = None,
+    ) -> AuthoritySourceView:
+        """POST /api/v1/authority/sources."""
+        payload: dict[str, Any] = {
+            "slug": slug,
+            "name": name,
+            "description": description,
+            "ingest_mode": ingest_mode,
+            "allowed_procedures": [
+                p.to_dict() if isinstance(p, AuthorityPinnedProcedure) else dict(p)
+                for p in allowed_procedures
+            ],
+            "event_id_pointer": event_id_pointer,
+            "business_operation_id_pointer": business_operation_id_pointer,
+        }
+        if authority_namespace is not None:
+            payload["authority_namespace"] = authority_namespace
+        if event_type_field is not None:
+            payload["event_type_field"] = event_type_field
+        if allowed_event_types is not None:
+            payload["allowed_event_types"] = list(allowed_event_types)
+        if facts_schema is not None:
+            payload["facts_schema"] = [
+                f.to_dict() if isinstance(f, AuthorityFactExtractor) else dict(f)
+                for f in facts_schema
+            ]
+        if default_ttl_secs is not None:
+            payload["default_ttl_secs"] = int(default_ttl_secs)
+        if max_mints_per_hour is not None:
+            payload["max_mints_per_hour"] = int(max_mints_per_hour)
+        if max_active_grants is not None:
+            payload["max_active_grants"] = int(max_active_grants)
+        if signing_secret is not None:
+            payload["signing_secret"] = signing_secret
+        data = self._request("POST", "/authority/sources", body=payload)
+        raw = data.get("source") if isinstance(data, Mapping) and "source" in data else data
+        return AuthoritySourceView.from_dict(raw or {})
+
+    def get_authority_source(self, source_id: str) -> GetAuthoritySourceResult:
+        """GET /api/v1/authority/sources/{source_id}."""
+        data = self._request("GET", f"/authority/sources/{_quote(source_id)}")
+        return GetAuthoritySourceResult.from_dict(data or {})
+
+    def update_authority_source(
+        self,
+        source_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        status: str | None = None,
+        allowed_procedures: list[AuthorityPinnedProcedure | Mapping[str, Any]] | None = None,
+        event_type_field: str | None = _UNSET,
+        allowed_event_types: list[str] | None = None,
+        event_id_pointer: str | None = None,
+        business_operation_id_pointer: str | None = None,
+        facts_schema: list[AuthorityFactExtractor | Mapping[str, Any]] | None = None,
+        default_ttl_secs: int | None = None,
+        max_mints_per_hour: int | None = None,
+        max_active_grants: int | None = None,
+    ) -> AuthoritySourceView:
+        """PUT /api/v1/authority/sources/{source_id}."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if description is not None:
+            payload["description"] = description
+        if status is not None:
+            payload["status"] = status
+        if allowed_procedures is not None:
+            payload["allowed_procedures"] = [
+                p.to_dict() if isinstance(p, AuthorityPinnedProcedure) else dict(p)
+                for p in allowed_procedures
+            ]
+        if event_type_field is not _UNSET:
+            payload["event_type_field"] = event_type_field
+        if allowed_event_types is not None:
+            payload["allowed_event_types"] = list(allowed_event_types)
+        if event_id_pointer is not None:
+            payload["event_id_pointer"] = event_id_pointer
+        if business_operation_id_pointer is not None:
+            payload["business_operation_id_pointer"] = business_operation_id_pointer
+        if facts_schema is not None:
+            payload["facts_schema"] = [
+                f.to_dict() if isinstance(f, AuthorityFactExtractor) else dict(f)
+                for f in facts_schema
+            ]
+        if default_ttl_secs is not None:
+            payload["default_ttl_secs"] = int(default_ttl_secs)
+        if max_mints_per_hour is not None:
+            payload["max_mints_per_hour"] = int(max_mints_per_hour)
+        if max_active_grants is not None:
+            payload["max_active_grants"] = int(max_active_grants)
+        data = self._request("PUT", f"/authority/sources/{_quote(source_id)}", body=payload)
+        raw = data.get("source") if isinstance(data, Mapping) and "source" in data else data
+        return AuthoritySourceView.from_dict(raw or {})
+
+    def rotate_authority_source_secret(
+        self,
+        source_id: str,
+        *,
+        signing_secret: str | None = None,
+        grace_period_secs: int | None = None,
+    ) -> AuthoritySourceView:
+        """POST /api/v1/authority/sources/{source_id}/rotate-secret."""
+        payload: dict[str, Any] = {}
+        if signing_secret is not None:
+            payload["signing_secret"] = signing_secret
+        if grace_period_secs is not None:
+            payload["grace_period_secs"] = int(grace_period_secs)
+        data = self._request(
+            "POST",
+            f"/authority/sources/{_quote(source_id)}/rotate-secret",
+            body=payload,
+        )
+        raw = data.get("source") if isinstance(data, Mapping) and "source" in data else data
+        return AuthoritySourceView.from_dict(raw or {})
+
+    def test_authority_source_extract(
+        self,
+        source_id: str,
+        payload: Mapping[str, Any],
+        *,
+        webhook_id: str | None = None,
+    ) -> TestAuthorityExtractResult:
+        """POST /api/v1/authority/sources/{source_id}/test-extract."""
+        body: dict[str, Any] = {"payload": dict(payload)}
+        if webhook_id is not None:
+            body["webhook_id"] = webhook_id
+        data = self._request(
+            "POST",
+            f"/authority/sources/{_quote(source_id)}/test-extract",
+            body=body,
+        )
+        return TestAuthorityExtractResult.from_dict(data or {})
+
+    def mint_authority_event(
+        self,
+        source_id: str,
+        payload: Mapping[str, Any],
+    ) -> MintAuthorityEventResult:
+        """POST /api/v1/authority/sources/{source_id}/events."""
+        data = self._request(
+            "POST",
+            f"/authority/sources/{_quote(source_id)}/events",
+            body={"payload": dict(payload)},
+        )
+        return MintAuthorityEventResult.from_dict(data or {})
+
+    def list_authority_grants(
+        self,
+        *,
+        source_id: str | None = None,
+        procedure_id: str | None = None,
+        status: str | None = None,
+        limit: int | None = None,
+    ) -> list[AuthorityGrantView]:
+        """GET /api/v1/authority/grants."""
+        query: dict[str, Any] = {}
+        if source_id is not None:
+            query["source_id"] = source_id
+        if procedure_id is not None:
+            query["procedure_id"] = procedure_id
+        if status is not None:
+            query["status"] = status
+        if limit is not None:
+            query["limit"] = int(limit)
+        data = self._request("GET", "/authority/grants", query=query or None)
+        items = data.get("grants", []) if isinstance(data, Mapping) else (data or [])
+        return [
+            AuthorityGrantView.from_dict(item)
+            for item in items
+            if isinstance(item, Mapping)
+        ]
+
+    def get_authority_grant(self, grant_id: str) -> GetAuthorityGrantResult:
+        """GET /api/v1/authority/grants/{grant_id}."""
+        data = self._request("GET", f"/authority/grants/{_quote(grant_id)}")
+        return GetAuthorityGrantResult.from_dict(data or {})
+
+    def revoke_authority_grant(
+        self,
+        grant_id: str,
+        *,
+        reason: str | None = None,
+    ) -> RevokeAuthorityGrantResult:
+        """POST /api/v1/authority/grants/{grant_id}/revoke."""
+        payload: dict[str, Any] = {}
+        if reason is not None:
+            payload["reason"] = reason
+        data = self._request(
+            "POST",
+            f"/authority/grants/{_quote(grant_id)}/revoke",
+            body=payload,
+        )
+        return RevokeAuthorityGrantResult.from_dict(data or {})
+
+    def reconcile_authority_grant(
+        self,
+        grant_id: str,
+        action: str,
+        *,
+        note: str,
+    ) -> ReconcileAuthorityGrantResult:
+        """POST /api/v1/authority/grants/{grant_id}/reconcile."""
+        data = self._request(
+            "POST",
+            f"/authority/grants/{_quote(grant_id)}/reconcile",
+            body={"action": action, "note": note},
+        )
+        return ReconcileAuthorityGrantResult.from_dict(data or {})
