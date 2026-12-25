@@ -10,14 +10,16 @@ import json
 import math
 import os
 import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Literal, Mapping, overload
+from typing import Any, Callable, Literal, Mapping, Sequence, overload
 
 from .models import (
+    ApiKeySelfView,
     ApiKeyView,
     AuditLogRecord,
     AuthorityFactExtractor,
@@ -28,6 +30,8 @@ from .models import (
     BalanceSummary,
     BillingPlansResult,
     BillingSessionUrlResult,
+    BillingUsageGroupRow,
+    BillingUsageReport,
     BrowserStartResult,
     BudgetRule,
     CancelRaceResult,
@@ -35,12 +39,14 @@ from .models import (
     CreateCheckpointResult,
     DebugArtifact,
     DebugForkResult,
+    DebugGhaJobResult,
     DesktopInputResult,
     DesktopRecordResult,
     DesktopStartResult,
     DesktopStopResult,
     DisconnectVlanTailscaleResult,
     DlpStatus,
+    DocsAskResult,
     DsseEnvelope,
     EgressCassetteDetail,
     EgressCassetteSummary,
@@ -57,18 +63,30 @@ from .models import (
     GetTemplateResult,
     HealthStatus,
     HibernateResult,
+    KeepAwakeLease,
     ListCheckpointsResult,
     ListTemplatesResult,
     MintAuthorityEventResult,
+    MintSandboxOidcTokenResult,
+    NamedSandboxResult,
     NetworkPolicy,
     NetworkPolicyObservationResult,
     NetworkPolicyResult,
     NodeInfo,
     OAuthGrantView,
+    OidcJwksResult,
+    OidcTokenExchangeResult,
+    OidcTrustBinding,
     OfficialTemplateView,
     OrgSummaryView,
+    OtelExporterConfig,
+    OtelTestResult,
     PendingApproval,
+    PreviewPortPolicyInput,
+    PreviewPortsResult,
     PreviewTokenResult,
+    DeletePreviewPortResult,
+    SetPreviewPortsResult,
     ProcedureAuthorityConfig,
     ProcedureCapability,
     ProcedureFixture,
@@ -89,10 +107,14 @@ from .models import (
     RevokeAuthorityGrantResult,
     RevokeOAuthGrantResult,
     RewindResult,
+    RightSizingAdvice,
     RunOutputResult,
     RunStatus,
     Sandbox,
     SandboxMetricsResult,
+    SandboxSecretAttachSpec,
+    SandboxTimelineResult,
+    SandboxUsageDetail,
     SaveProcedureTestCaseResult,
     Schedule,
     ScreenshotResult,
@@ -109,6 +131,8 @@ from .models import (
     TemplateRecord,
     TestAuthorityExtractResult,
     TestSlackApprovalsResult,
+    TestUpstreamProxyResult,
+    UpstreamProxyConfig,
     VcrEntry,
     VerifyReceiptResult,
     VlanTailscaleResult,
@@ -140,6 +164,7 @@ class Ring0Error(Exception):
         method: str | None = None,
         path: str | None = None,
         retry_after_secs: float | None = None,
+        should_retry: bool | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -148,12 +173,93 @@ class Ring0Error(Exception):
         self.method = method
         self.path = path
         self.retry_after_secs = retry_after_secs
+        self.should_retry = should_retry
 
 
 _RETRYABLE_SERVER_STATUS = frozenset({502, 503, 504})
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _DEFAULT_MAX_RETRY_DELAY_SECS = 60.0
 _NUMERIC_RETRY_AFTER_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_TRACEPARENT_RE = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$")
+_ZERO_TRACE_ID = "0" * 32
+_ZERO_SPAN_ID = "0" * 16
+
+
+def parse_traceparent(raw: str) -> dict[str, str] | None:
+    """Parse a strict W3C Trace Context traceparent header (00-<32hex>-<16hex>-<2hex>)."""
+    if not isinstance(raw, str):
+        return None
+    m = _TRACEPARENT_RE.match(raw.strip())
+    if not m:
+        return None
+    trace_id, span_id, trace_flags = m.group(1), m.group(2), m.group(3)
+    if trace_id == _ZERO_TRACE_ID or span_id == _ZERO_SPAN_ID:
+        return None
+    return {
+        "version": "00",
+        "trace_id": trace_id,
+        "span_id": span_id,
+        "trace_flags": trace_flags,
+    }
+
+
+def is_valid_traceparent(raw: str) -> bool:
+    """Return True when raw is a valid W3C traceparent header."""
+    return parse_traceparent(raw) is not None
+
+
+def format_traceparent(trace_id: str, span_id: str, sampled: bool = True) -> str:
+    """Format a canonical W3C traceparent header string."""
+    return f"00-{trace_id}-{span_id}-{'01' if sampled else '00'}"
+
+
+def generate_traceparent(parent_traceparent: str | None = None) -> dict[str, str | None]:
+    """Generate a W3C traceparent header, optionally inheriting trace_id from a parent."""
+    parent = parse_traceparent(parent_traceparent) if parent_traceparent else None
+    trace_id = parent["trace_id"] if parent else secrets.token_hex(16)
+    if trace_id == _ZERO_TRACE_ID:
+        trace_id = "0" * 31 + "1"
+    span_id = secrets.token_hex(8)
+    if span_id == _ZERO_SPAN_ID:
+        span_id = "0" * 15 + "1"
+    trace_flags = parent["trace_flags"] if parent else "01"
+    return {
+        "traceparent": f"00-{trace_id}-{span_id}-{trace_flags}",
+        "trace_id": trace_id,
+        "span_id": span_id,
+        "parent_span_id": parent["span_id"] if parent else None,
+    }
+
+
+def _extract_sandbox_id_from_path(path: str) -> str | None:
+    m = re.match(r"^/sandboxes/([^/?#]+)", path)
+    if not m:
+        return None
+    seg = urllib.parse.unquote(m.group(1))
+    return None if seg == "named" else seg
+
+
+def _extract_sandbox_id_from_body(data: Any) -> str | None:
+    if not isinstance(data, Mapping):
+        return None
+    sbx_id = data.get("id")
+    if isinstance(sbx_id, str) and sbx_id.startswith("sbx-"):
+        return sbx_id
+    nested = data.get("sandbox")
+    if isinstance(nested, Mapping) and isinstance(nested.get("id"), str) and nested["id"]:
+        return str(nested["id"])
+    return None
+
+
+def _parse_should_retry_header(value: str | None) -> bool | None:
+    if not value:
+        return None
+    trimmed = value.strip().lower()
+    if trimmed == "true":
+        return True
+    if trimmed == "false":
+        return False
+    return None
 
 
 def _parse_retry_after_header(value: str | None, *, now: float | None = None) -> float | None:
@@ -277,6 +383,9 @@ class Ring0Client:
         retry_attempts: int = 3,
         retry_base_secs: float = 0.5,
         max_retry_delay_secs: float = _DEFAULT_MAX_RETRY_DELAY_SECS,
+        otel_enabled: bool = False,
+        traceparent: str | Callable[[], str | None] | None = None,
+        tracer: Any = None,
     ) -> None:
         self.api_url = _normalize_api_base(api_url or os.environ.get("RING0_API_URL", DEFAULT_API_URL))
         self.edge_url = _normalize_edge_base(edge_url or os.environ.get("RING0_EDGE_URL", DEFAULT_EDGE_URL))
@@ -291,6 +400,9 @@ class Ring0Client:
         self.retry_attempts = max(1, int(retry_attempts))
         self.retry_base_secs = max(0.001, float(retry_base_secs))
         self.max_retry_delay_secs = max(0.0, float(max_retry_delay_secs))
+        self.otel_enabled = bool(otel_enabled)
+        self._traceparent = traceparent
+        self._tracer = tracer
 
     def preview_url(self, sandbox_id: str, port: int, subpath: str = "") -> str:
         """Build the Wake-on-HTTP/WebSocket preview URL for a sandbox port."""
@@ -318,9 +430,20 @@ class Ring0Client:
     ) -> Any:
         url = f"{self.api_url}/api/v1{path}"
         if query:
-            filtered = {k: str(v) for k, v in query.items() if v is not None}
-            if filtered:
-                url = f"{url}?{urllib.parse.urlencode(filtered)}"
+            pairs: list[tuple[str, str]] = []
+            for k, v in query.items():
+                if v is None:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    for item in v:
+                        if item is not None:
+                            pairs.append((k, "true" if item is True else ("false" if item is False else str(item))))
+                elif isinstance(v, bool):
+                    pairs.append((k, "true" if v else "false"))
+                else:
+                    pairs.append((k, str(v)))
+            if pairs:
+                url = f"{url}?{urllib.parse.urlencode(pairs)}"
 
         req_headers: dict[str, str] = {}
         if headers:
@@ -329,6 +452,112 @@ class Ring0Client:
             req_headers["User-Agent"] = "ring0-sdk-python/0.11.0"  # x-release-please-version
         if auth and self.api_key:
             req_headers["Authorization"] = f"Bearer {self.api_key}"
+
+        explicit_tp_key = next((k for k in req_headers if k.lower() == "traceparent"), None)
+        raw_explicit_tp = req_headers[explicit_tp_key] if explicit_tp_key else None
+        configured_tp = self._traceparent() if callable(self._traceparent) else self._traceparent
+        candidate_tp = raw_explicit_tp if raw_explicit_tp is not None else configured_tp
+        valid_parent_tp = (
+            candidate_tp.strip()
+            if isinstance(candidate_tp, str) and is_valid_traceparent(candidate_tp)
+            else None
+        )
+        tracing_active = self.otel_enabled or self._tracer is not None or valid_parent_tp is not None
+
+        span_name = f"ring0.{method.upper()} {path}"
+        span_start_ms = int(time.time() * 1000)
+        span_attrs: dict[str, Any] = {
+            "http.request.method": method.upper(),
+            "url.path": path,
+        }
+        path_sbx_id = _extract_sandbox_id_from_path(path)
+        if path_sbx_id:
+            span_attrs["ring0.sandbox_id"] = path_sbx_id
+
+        otel_span: Any = None
+        active_trace_id = ""
+        active_span_id = ""
+        active_parent_span_id: str | None = None
+        active_traceparent: str | None = None
+
+        if tracing_active:
+            if self._tracer is not None and hasattr(self._tracer, "start_span"):
+                try:
+                    otel_span = self._tracer.start_span(span_name, attributes=dict(span_attrs))
+                except TypeError:
+                    otel_span = self._tracer.start_span(span_name)
+            span_ctx = (
+                otel_span.get_span_context()
+                if otel_span is not None and hasattr(otel_span, "get_span_context")
+                else None
+            )
+            if span_ctx is not None and getattr(span_ctx, "trace_id", 0) and getattr(span_ctx, "span_id", 0):
+                raw_tid = span_ctx.trace_id
+                raw_sid = span_ctx.span_id
+                tid_hex = f"{raw_tid:032x}" if isinstance(raw_tid, int) else str(raw_tid)
+                sid_hex = f"{raw_sid:016x}" if isinstance(raw_sid, int) else str(raw_sid)
+                sampled = bool(getattr(span_ctx, "trace_flags", 1))
+                cand = format_traceparent(tid_hex, sid_hex, sampled)
+                if is_valid_traceparent(cand):
+                    active_trace_id = tid_hex
+                    active_span_id = sid_hex
+                    parsed_parent = parse_traceparent(valid_parent_tp) if valid_parent_tp else None
+                    active_parent_span_id = parsed_parent["span_id"] if parsed_parent else None
+                    active_traceparent = cand
+            if active_traceparent is None:
+                if (raw_explicit_tp and valid_parent_tp) or (
+                    valid_parent_tp and not self.otel_enabled and self._tracer is None
+                ):
+                    parsed = parse_traceparent(valid_parent_tp)
+                    assert parsed is not None
+                    active_trace_id = parsed["trace_id"]
+                    active_span_id = parsed["span_id"]
+                    active_traceparent = valid_parent_tp
+                else:
+                    gen = generate_traceparent(valid_parent_tp)
+                    active_trace_id = str(gen["trace_id"])
+                    active_span_id = str(gen["span_id"])
+                    active_parent_span_id = gen["parent_span_id"]
+                    active_traceparent = str(gen["traceparent"])
+            if explicit_tp_key is None and active_traceparent:
+                req_headers["traceparent"] = active_traceparent
+
+        def _finish_span(
+            span_status: str,
+            http_status: int | None = None,
+            result_data: Any = None,
+            err_msg: str | None = None,
+        ) -> None:
+            if not tracing_active:
+                return
+            if http_status is not None and http_status > 0:
+                span_attrs["http.response.status_code"] = http_status
+                if otel_span is not None and hasattr(otel_span, "set_attribute"):
+                    otel_span.set_attribute("http.response.status_code", http_status)
+            body_sbx = _extract_sandbox_id_from_body(result_data)
+            if body_sbx and "ring0.sandbox_id" not in span_attrs:
+                span_attrs["ring0.sandbox_id"] = body_sbx
+                if otel_span is not None and hasattr(otel_span, "set_attribute"):
+                    otel_span.set_attribute("ring0.sandbox_id", body_sbx)
+            if otel_span is not None and hasattr(otel_span, "end"):
+                otel_span.end()
+            if active_traceparent:
+                record: dict[str, Any] = {
+                    "name": span_name,
+                    "trace_id": active_trace_id,
+                    "span_id": active_span_id,
+                    "parent_span_id": active_parent_span_id,
+                    "traceparent": active_traceparent,
+                    "start_time_ms": span_start_ms,
+                    "end_time_ms": int(time.time() * 1000),
+                    "attributes": dict(span_attrs),
+                    "status": span_status,
+                    "error": err_msg,
+                }
+                if callable(self._tracer):
+                    self._tracer(record)
+                elif self._tracer is not None and hasattr(self._tracer, "on_span"):
+                    self._tracer.on_span(record)
 
         data: bytes | None = None
         if body is not None:
@@ -348,103 +577,124 @@ class Ring0Client:
 
         status = 0
         payload = b""
-        for attempt in range(self.retry_attempts):
-            req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-            try:
-                with _NO_REDIRECT_OPENER.open(req, timeout=eff_timeout) as resp:
-                    status = resp.status
-                    payload = resp.read()
-                break
-            except urllib.error.HTTPError as exc:
-                raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                with exc:
-                    raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-                parsed: Any = None
-                try:
-                    parsed = json.loads(raw_err) if raw_err else None
-                except json.JSONDecodeError:
-                    parsed = None
-                retry_after_secs = _parse_retry_after_header(raw_retry_after)
-                if retry_after_secs is None:
-                    retry_after_secs = _parse_retry_after_body(parsed)
-
-                if attempt + 1 < self.retry_attempts:
-                    if exc.code == 429 and retry_after_secs is not None:
-                        delay_secs = min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
-                        time.sleep(delay_secs)
-                        continue
-                    if eff_retry and exc.code in _RETRYABLE_SERVER_STATUS:
-                        delay_secs = (
-                            min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
-                            if retry_after_secs is not None
-                            else min(self.retry_base_secs * (2 ** attempt), 10.0)
-                        )
-                        time.sleep(delay_secs)
-                        continue
-
-                code = (
-                    str(parsed["error"])
-                    if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
-                    else f"http_{exc.code}"
-                )
-                msg = (
-                    str(parsed["message"])
-                    if isinstance(parsed, dict) and isinstance(parsed.get("message"), str)
-                    else (raw_err or exc.reason or f"HTTP {exc.code}")
-                )
-                raise Ring0Error(
-                    f"ring0 API error ({exc.code} {code}): {msg}",
-                    status=exc.code,
-                    code=code,
-                    body=parsed if parsed is not None else raw_err,
-                    method=method,
-                    path=path,
-                    retry_after_secs=retry_after_secs,
-                ) from exc
-            except urllib.error.URLError as exc:
-                raise Ring0Error(
-                    f"Network request failed ({method} {path}): {exc.reason}",
-                    status=0,
-                    code="timeout" if isinstance(exc.reason, TimeoutError) else "network_error",
-                    method=method,
-                    path=path,
-                ) from exc
-            except TimeoutError as exc:
-                # Read timeouts surface from getresponse()/read() unwrapped by urllib.
-                raise Ring0Error(
-                    f"Request timed out after {eff_timeout}s ({method} {path})",
-                    status=0,
-                    code="timeout",
-                    method=method,
-                    path=path,
-                ) from exc
-            except (OSError, http.client.HTTPException) as exc:
-                # Dropped connections (RemoteDisconnected, ConnectionResetError, IncompleteRead).
-                raise Ring0Error(
-                    f"Network request failed ({method} {path}): {exc!r}",
-                    status=0,
-                    code="network_error",
-                    method=method,
-                    path=path,
-                ) from exc
-
-        if expect_empty or status == 204:
-            return None
-        if raw_bytes:
-            return payload
-        if not payload:
-            return None
         try:
-            return json.loads(payload.decode("utf-8"))
-        except json.JSONDecodeError as exc:
-            raise Ring0Error(
-                f"Failed to decode JSON response for {method} {path}",
-                status=status,
-                code="invalid_json",
-                body=payload.decode("utf-8", errors="replace"),
-                method=method,
-                path=path,
-            ) from exc
+            for attempt in range(self.retry_attempts):
+                req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+                try:
+                    with _NO_REDIRECT_OPENER.open(req, timeout=eff_timeout) as resp:
+                        status = resp.status
+                        payload = resp.read()
+                    break
+                except urllib.error.HTTPError as exc:
+                    raw_should_retry = exc.headers.get("Should-Retry") if exc.headers else None
+                    raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    with exc:
+                        raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+                    parsed: Any = None
+                    try:
+                        parsed = json.loads(raw_err) if raw_err else None
+                    except json.JSONDecodeError:
+                        parsed = None
+                    should_retry = _parse_should_retry_header(raw_should_retry)
+                    retry_after_secs = _parse_retry_after_header(raw_retry_after)
+                    if retry_after_secs is None:
+                        retry_after_secs = _parse_retry_after_body(parsed)
+
+                    if should_retry is not False and attempt + 1 < self.retry_attempts:
+                        if exc.code == 429 and (
+                            retry_after_secs is not None or should_retry is True
+                        ):
+                            delay_secs = (
+                                min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
+                                if retry_after_secs is not None
+                                else min(self.retry_base_secs * (2 ** attempt), 10.0)
+                            )
+                            time.sleep(delay_secs)
+                            continue
+                        if eff_retry and exc.code in _RETRYABLE_SERVER_STATUS:
+                            delay_secs = (
+                                min(max(0.0, retry_after_secs), self.max_retry_delay_secs)
+                                if retry_after_secs is not None
+                                else min(self.retry_base_secs * (2 ** attempt), 10.0)
+                            )
+                            time.sleep(delay_secs)
+                            continue
+
+                    code = (
+                        str(parsed["error"])
+                        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
+                        else f"http_{exc.code}"
+                    )
+                    msg = (
+                        str(parsed["message"])
+                        if isinstance(parsed, dict) and isinstance(parsed.get("message"), str)
+                        else (raw_err or exc.reason or f"HTTP {exc.code}")
+                    )
+                    raise Ring0Error(
+                        f"ring0 API error ({exc.code} {code}): {msg}",
+                        status=exc.code,
+                        code=code,
+                        body=parsed if parsed is not None else raw_err,
+                        method=method,
+                        path=path,
+                        retry_after_secs=retry_after_secs,
+                        should_retry=should_retry,
+                    ) from exc
+                except urllib.error.URLError as exc:
+                    raise Ring0Error(
+                        f"Network request failed ({method} {path}): {exc.reason}",
+                        status=0,
+                        code="timeout" if isinstance(exc.reason, TimeoutError) else "network_error",
+                        method=method,
+                        path=path,
+                    ) from exc
+                except TimeoutError as exc:
+                    # Read timeouts surface from getresponse()/read() unwrapped by urllib.
+                    raise Ring0Error(
+                        f"Request timed out after {eff_timeout}s ({method} {path})",
+                        status=0,
+                        code="timeout",
+                        method=method,
+                        path=path,
+                    ) from exc
+                except (OSError, http.client.HTTPException) as exc:
+                    # Dropped connections (RemoteDisconnected, ConnectionResetError, IncompleteRead).
+                    raise Ring0Error(
+                        f"Network request failed ({method} {path}): {exc!r}",
+                        status=0,
+                        code="network_error",
+                        method=method,
+                        path=path,
+                    ) from exc
+
+            if expect_empty or status == 204:
+                _finish_span("ok", status)
+                return None
+            if raw_bytes:
+                _finish_span("ok", status)
+                return payload
+            if not payload:
+                _finish_span("ok", status)
+                return None
+            try:
+                decoded = json.loads(payload.decode("utf-8"))
+            except json.JSONDecodeError as exc:
+                raise Ring0Error(
+                    f"Failed to decode JSON response for {method} {path}",
+                    status=status,
+                    code="invalid_json",
+                    body=payload.decode("utf-8", errors="replace"),
+                    method=method,
+                    path=path,
+                ) from exc
+            _finish_span("ok", status, decoded)
+            return decoded
+        except Exception as exc:
+            err_status = exc.status if isinstance(exc, Ring0Error) else status
+            if otel_span is not None and hasattr(otel_span, "record_exception"):
+                otel_span.record_exception(exc)
+            _finish_span("error", err_status, None, str(exc))
+            raise
 
     # ------------------------------------------------------------------
     # Health & Infrastructure
@@ -475,6 +725,57 @@ class Ring0Client:
         data = self._request("GET", "/billing/balance")
         return BalanceSummary.from_dict(data)
 
+    def get_billing_usage(
+        self,
+        *,
+        from_at: str | int | None = None,
+        to_at: str | int | None = None,
+        group_by: str | None = None,
+        label: str | list[str] | tuple[str, ...] | None = None,
+        labels: Mapping[str, str] | None = None,
+        label_key: str | None = None,
+        label_value: str | None = None,
+        sandbox_id: str | None = None,
+        include_deleted: bool | None = None,
+        limit: int | None = None,
+    ) -> BillingUsageReport:
+        """GET /api/v1/billing/usage."""
+        query: dict[str, Any] = {}
+        if from_at is not None:
+            query["from"] = str(from_at)
+        if to_at is not None:
+            query["to"] = str(to_at)
+        if group_by is not None:
+            query["group_by"] = group_by
+        label_filters: list[str] = []
+        if label is not None:
+            if isinstance(label, str):
+                label_filters.append(label)
+            else:
+                label_filters.extend(str(item) for item in label)
+        if labels is not None:
+            for k, v in labels.items():
+                label_filters.append(f"{k}:{v}")
+        if label_filters:
+            query["label"] = label_filters
+        if label_key is not None:
+            query["label_key"] = label_key
+        if label_value is not None:
+            query["label_value"] = label_value
+        if sandbox_id is not None:
+            query["sandbox_id"] = sandbox_id
+        if include_deleted is not None:
+            query["include_deleted"] = include_deleted
+        if limit is not None:
+            query["limit"] = int(limit)
+        data = self._request("GET", "/billing/usage", query=query or None)
+        return BillingUsageReport.from_dict(data)
+
+    def get_sandbox_usage(self, sandbox_id: str) -> SandboxUsageDetail:
+        """GET /api/v1/billing/usage/sandboxes/{id}."""
+        data = self._request("GET", f"/billing/usage/sandboxes/{_quote(sandbox_id)}")
+        return SandboxUsageDetail.from_dict(data)
+
     def list_nodes(self) -> list[NodeInfo]:
         """GET /api/v1/nodes."""
         data = self._request("GET", "/nodes")
@@ -498,16 +799,26 @@ class Ring0Client:
         idle_hibernate_secs: int | None = None,
         hard_ttl_secs: int | None = None,
         ttl_action: str | None = None,
+        pre_hibernate_grace_secs: int | None = None,
+        pre_delete_grace_secs: int | None = None,
         env_vars: Mapping[str, str] | None = None,
+        secrets: list[str | SandboxSecretAttachSpec | Mapping[str, Any]] | None = None,
         secret_files: list[Mapping[str, Any]] | None = None,
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         max_llm_spend_usd: float | None = None,
+        max_compute_cost_usd: float | None = None,
+        compute_cost_action: str | None = None,
         vlan: str | None = None,
         volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
         rewind_buffer_size: int | None = None,
         auto_checkpoint_on_exec: bool | None = None,
+        ephemeral: bool | None = None,
+        external_id: str | None = None,
+        on_conflict: str | None = None,
+        ttl_warning_secs: int | None = None,
+        labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes."""
@@ -534,8 +845,21 @@ class Ring0Client:
             payload["hard_ttl_secs"] = hard_ttl_secs
         if ttl_action is not None:
             payload["ttl_action"] = ttl_action
+        if pre_hibernate_grace_secs is not None:
+            payload["pre_hibernate_grace_secs"] = int(pre_hibernate_grace_secs)
+        if pre_delete_grace_secs is not None:
+            payload["pre_delete_grace_secs"] = int(pre_delete_grace_secs)
         if env_vars is not None:
             payload["env_vars"] = dict(env_vars)
+        if secrets is not None:
+            payload["secrets"] = [
+                s
+                if isinstance(s, str)
+                else s.to_dict()
+                if isinstance(s, SandboxSecretAttachSpec)
+                else dict(s)
+                for s in secrets
+            ]
         if secret_files is not None:
             payload["secret_files"] = [dict(f) for f in secret_files]
         if setup_script is not None:
@@ -547,6 +871,10 @@ class Ring0Client:
             payload["network_policy"] = pol
         if max_llm_spend_usd is not None:
             payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
+        if max_compute_cost_usd is not None:
+            payload["max_compute_cost_usd"] = float(max_compute_cost_usd)
+        if compute_cost_action is not None:
+            payload["compute_cost_action"] = str(compute_cost_action)
         if vlan is not None:
             payload["vlan"] = vlan
         if volumes is not None:
@@ -557,9 +885,132 @@ class Ring0Client:
             payload["rewind_buffer_size"] = int(rewind_buffer_size)
         if auto_checkpoint_on_exec is not None:
             payload["auto_checkpoint_on_exec"] = bool(auto_checkpoint_on_exec)
+        if ephemeral is not None:
+            payload["ephemeral"] = bool(ephemeral)
+        if external_id is not None:
+            payload["external_id"] = external_id
+        if on_conflict is not None:
+            payload["on_conflict"] = on_conflict
+        if ttl_warning_secs is not None:
+            payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if labels is not None:
+            payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         effective_key = idempotency_key or str(uuid.uuid4())
         headers = {"Idempotency-Key": effective_key}
         data = self._request("POST", "/sandboxes", body=payload, headers=headers)
+        return Sandbox.from_dict(data)
+
+    def get_or_create_sandbox(
+        self,
+        name: str,
+        *,
+        auto_wake: bool = True,
+        display_name: str | None = None,
+        size: str | None = None,
+        region: str | None = None,
+        nested_kvm: bool | None = None,
+        from_snapshot: str | None = None,
+        template: str | None = None,
+        environment: str | None = None,
+        third_party: bool | None = None,
+        idle_hibernate_secs: int | None = None,
+        hard_ttl_secs: int | None = None,
+        ttl_action: str | None = None,
+        pre_hibernate_grace_secs: int | None = None,
+        pre_delete_grace_secs: int | None = None,
+        ttl_warning_secs: int | None = None,
+        env_vars: Mapping[str, str] | None = None,
+        secrets: Sequence[str | SandboxSecretAttachSpec | Mapping[str, Any]] | None = None,
+        secret_files: list[Mapping[str, Any]] | None = None,
+        setup_script: str | None = None,
+        ssh_authorized_keys: list[str] | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        max_llm_spend_usd: float | None = None,
+        max_compute_cost_usd: float | None = None,
+        compute_cost_action: str | None = None,
+        vlan: str | None = None,
+        volumes: list[VolumeMountSpec | Mapping[str, Any]] | None = None,
+        rewind_buffer_size: int | None = None,
+        auto_checkpoint_on_exec: bool | None = None,
+        ephemeral: bool | None = None,
+        labels: Mapping[str, str] | None = None,
+    ) -> NamedSandboxResult:
+        """PUT /api/v1/sandboxes/named/{name}."""
+        payload: dict[str, Any] = {"auto_wake": bool(auto_wake)}
+        if display_name is not None:
+            payload["name"] = display_name
+        if size is not None:
+            payload["size"] = size
+        if region is not None:
+            payload["region"] = region
+        if nested_kvm is not None:
+            payload["nested_kvm"] = nested_kvm
+        if from_snapshot is not None:
+            payload["from_snapshot"] = from_snapshot
+        if template is not None:
+            payload["template"] = template
+        if environment is not None:
+            payload["environment"] = environment
+        if third_party is not None:
+            payload["third_party"] = third_party
+        if idle_hibernate_secs is not None:
+            payload["idle_hibernate_secs"] = idle_hibernate_secs
+        if hard_ttl_secs is not None:
+            payload["hard_ttl_secs"] = hard_ttl_secs
+        if ttl_action is not None:
+            payload["ttl_action"] = ttl_action
+        if pre_hibernate_grace_secs is not None:
+            payload["pre_hibernate_grace_secs"] = int(pre_hibernate_grace_secs)
+        if pre_delete_grace_secs is not None:
+            payload["pre_delete_grace_secs"] = int(pre_delete_grace_secs)
+        if ttl_warning_secs is not None:
+            payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if env_vars is not None:
+            payload["env_vars"] = dict(env_vars)
+        if secrets is not None:
+            payload["secrets"] = [
+                s
+                if isinstance(s, str)
+                else s.to_dict()
+                if isinstance(s, SandboxSecretAttachSpec)
+                else dict(s)
+                for s in secrets
+            ]
+        if secret_files is not None:
+            payload["secret_files"] = [dict(f) for f in secret_files]
+        if setup_script is not None:
+            payload["setup_script"] = setup_script
+        if ssh_authorized_keys is not None:
+            payload["ssh_authorized_keys"] = list(ssh_authorized_keys)
+        pol = _policy_to_dict(network_policy)
+        if pol is not None:
+            payload["network_policy"] = pol
+        if max_llm_spend_usd is not None:
+            payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
+        if max_compute_cost_usd is not None:
+            payload["max_compute_cost_usd"] = float(max_compute_cost_usd)
+        if compute_cost_action is not None:
+            payload["compute_cost_action"] = str(compute_cost_action)
+        if vlan is not None:
+            payload["vlan"] = vlan
+        if volumes is not None:
+            payload["volumes"] = [
+                v.to_dict() if isinstance(v, VolumeMountSpec) else dict(v) for v in volumes
+            ]
+        if rewind_buffer_size is not None:
+            payload["rewind_buffer_size"] = int(rewind_buffer_size)
+        if auto_checkpoint_on_exec is not None:
+            payload["auto_checkpoint_on_exec"] = bool(auto_checkpoint_on_exec)
+        if ephemeral is not None:
+            payload["ephemeral"] = bool(ephemeral)
+        if labels is not None:
+            payload["labels"] = {str(k): str(v) for k, v in labels.items()}
+        data = self._request("PUT", f"/sandboxes/named/{_quote(name, 'name')}", body=payload)
+        return NamedSandboxResult.from_dict(data or {})
+
+    def get_named_sandbox(self, name: str) -> Sandbox:
+        """GET /api/v1/sandboxes/named/{name}."""
+        data = self._request("GET", f"/sandboxes/named/{_quote(name, 'name')}")
         return Sandbox.from_dict(data)
 
     def list_sandboxes(
@@ -568,10 +1019,14 @@ class Ring0Client:
         state: str | None = None,
         size: str | None = None,
         name: str | None = None,
+        label: str | list[str] | tuple[str, ...] | None = None,
+        labels: Mapping[str, str] | None = None,
+        label_key: str | None = None,
+        label_value: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
     ) -> list[Sandbox]:
-        """GET /api/v1/sandboxes with optional state/size/name filters and limit/offset pagination."""
+        """GET /api/v1/sandboxes with optional state/size/name/label filters and pagination."""
         query: dict[str, Any] = {}
         if state is not None:
             query["state"] = state
@@ -579,6 +1034,21 @@ class Ring0Client:
             query["size"] = size
         if name is not None:
             query["name"] = name
+        label_filters: list[str] = []
+        if label is not None:
+            if isinstance(label, str):
+                label_filters.append(label)
+            else:
+                label_filters.extend(str(item) for item in label)
+        if labels is not None:
+            for k, v in labels.items():
+                label_filters.append(f"{k}:{v}")
+        if label_filters:
+            query["label"] = label_filters
+        if label_key is not None:
+            query["label_key"] = label_key
+        if label_value is not None:
+            query["label_value"] = label_value
         if limit is not None:
             query["limit"] = limit
         if offset is not None:
@@ -599,6 +1069,12 @@ class Ring0Client:
         idle_hibernate_secs: int | None = None,
         hard_ttl_secs: int | None = None,
         ttl_action: str | None = None,
+        max_compute_cost_usd: Any = _UNSET,
+        compute_cost_action: str | None = None,
+        pre_hibernate_grace_secs: int | None = None,
+        pre_delete_grace_secs: int | None = None,
+        ttl_warning_secs: int | None = None,
+        labels: Mapping[str, str] | None = None,
     ) -> Sandbox:
         """PATCH /api/v1/sandboxes/{id}."""
         payload: dict[str, Any] = {}
@@ -610,6 +1086,20 @@ class Ring0Client:
             payload["hard_ttl_secs"] = hard_ttl_secs
         if ttl_action is not None:
             payload["ttl_action"] = ttl_action
+        if max_compute_cost_usd is not _UNSET:
+            payload["max_compute_cost_usd"] = (
+                None if max_compute_cost_usd is None else float(max_compute_cost_usd)
+            )
+        if compute_cost_action is not None:
+            payload["compute_cost_action"] = str(compute_cost_action)
+        if pre_hibernate_grace_secs is not None:
+            payload["pre_hibernate_grace_secs"] = int(pre_hibernate_grace_secs)
+        if pre_delete_grace_secs is not None:
+            payload["pre_delete_grace_secs"] = int(pre_delete_grace_secs)
+        if ttl_warning_secs is not None:
+            payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if labels is not None:
+            payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         data = self._request("PATCH", f"/sandboxes/{_quote(sandbox_id)}", body=payload)
         return Sandbox.from_dict(data)
 
@@ -640,11 +1130,75 @@ class Ring0Client:
         data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/hibernate", body=body)
         return HibernateResult.from_dict(data)
 
-    def wake_sandbox(self, sandbox_id: str, *, reason: str | None = None) -> WakeResult:
+    def wake_sandbox(
+        self,
+        sandbox_id: str,
+        *,
+        reason: str | None = None,
+        reboot: bool | None = None,
+    ) -> WakeResult:
         """POST /api/v1/sandboxes/{id}/wake."""
-        body = {"reason": reason} if reason is not None else None
+        payload: dict[str, Any] = {}
+        if reason is not None:
+            payload["reason"] = reason
+        if reboot is not None:
+            payload["reboot"] = bool(reboot)
+        body = payload if payload else None
         data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/wake", body=body)
         return WakeResult.from_dict(data)
+
+    def get_keep_awake(self, sandbox_id: str) -> KeepAwakeLease:
+        """GET /api/v1/sandboxes/{id}/keep-awake."""
+        data = self._request("GET", f"/sandboxes/{_quote(sandbox_id)}/keep-awake")
+        return KeepAwakeLease.from_dict(data)
+
+    def set_keep_awake(self, sandbox_id: str, *, duration_secs: int) -> KeepAwakeLease:
+        """POST /api/v1/sandboxes/{id}/keep-awake."""
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/keep-awake",
+            body={"duration_secs": int(duration_secs)},
+        )
+        return KeepAwakeLease.from_dict(data)
+
+    def release_keep_awake(self, sandbox_id: str) -> KeepAwakeLease:
+        """DELETE /api/v1/sandboxes/{id}/keep-awake."""
+        data = self._request("DELETE", f"/sandboxes/{_quote(sandbox_id)}/keep-awake")
+        return KeepAwakeLease.from_dict(data)
+
+    def get_sandbox_timeline(
+        self,
+        sandbox_id: str,
+        *,
+        since: int | None = None,
+        until: int | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> SandboxTimelineResult:
+        """GET /api/v1/sandboxes/{id}/timeline."""
+        query: dict[str, Any] = {}
+        if since is not None:
+            query["since"] = int(since)
+        if until is not None:
+            query["until"] = int(until)
+        if limit is not None:
+            query["limit"] = int(limit)
+        if cursor is not None:
+            query["cursor"] = str(cursor)
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/timeline",
+            query=query or None,
+        )
+        return SandboxTimelineResult.from_dict(data)
+
+    def ask_docs(self, query: str, *, limit: int | None = None) -> DocsAskResult:
+        """POST /api/v1/docs/ask."""
+        payload: dict[str, Any] = {"query": str(query)}
+        if limit is not None:
+            payload["limit"] = int(limit)
+        data = self._request("POST", "/docs/ask", body=payload, retry=True)
+        return DocsAskResult.from_dict(data)
 
     def fork_sandbox(
         self,
@@ -654,6 +1208,8 @@ class Ring0Client:
         mode: str | None = None,
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         from_checkpoint_id: str | None = None,
+        ephemeral: bool | None = None,
+        labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
         """POST /api/v1/sandboxes/{id}/fork."""
@@ -667,6 +1223,10 @@ class Ring0Client:
             payload["network_policy"] = pol
         if from_checkpoint_id is not None:
             payload["from_checkpoint_id"] = from_checkpoint_id
+        if ephemeral is not None:
+            payload["ephemeral"] = bool(ephemeral)
+        if labels is not None:
+            payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         body = payload if payload else None
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request(
@@ -688,6 +1248,39 @@ class Ring0Client:
             body={"port": port, "ttl_secs": ttl_secs},
         )
         return PreviewTokenResult.from_dict(data)
+
+    def list_preview_ports(self, sandbox_id: str) -> PreviewPortsResult:
+        """GET /api/v1/sandboxes/{id}/preview-ports."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/preview-ports",
+        )
+        return PreviewPortsResult.from_dict(data)
+
+    def set_preview_ports(
+        self,
+        sandbox_id: str,
+        ports: Sequence[PreviewPortPolicyInput | Mapping[str, Any]],
+    ) -> SetPreviewPortsResult:
+        """PUT /api/v1/sandboxes/{id}/preview-ports."""
+        serialized = [
+            p.to_dict() if isinstance(p, PreviewPortPolicyInput) else dict(p)
+            for p in ports
+        ]
+        data = self._request(
+            "PUT",
+            f"/sandboxes/{_quote(sandbox_id)}/preview-ports",
+            body={"ports": serialized},
+        )
+        return SetPreviewPortsResult.from_dict(data)
+
+    def delete_preview_port(self, sandbox_id: str, port: int) -> DeletePreviewPortResult:
+        """DELETE /api/v1/sandboxes/{id}/preview-ports/{port}."""
+        data = self._request(
+            "DELETE",
+            f"/sandboxes/{_quote(sandbox_id)}/preview-ports/{int(port)}",
+        )
+        return DeletePreviewPortResult.from_dict(data)
 
     def recover_sandbox(
         self,
@@ -723,6 +1316,20 @@ class Ring0Client:
             query={"range": range},
         )
         return SandboxMetricsResult.from_dict(data)
+
+    def get_sandbox_right_sizing(
+        self,
+        sandbox_id: str,
+        *,
+        range: str = "24h",
+    ) -> RightSizingAdvice:
+        """GET /api/v1/sandboxes/{id}/right-sizing."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/right-sizing",
+            query={"range": range},
+        )
+        return RightSizingAdvice.from_dict(data)
 
     def stop_sandbox(self, sandbox_id: str, *, take_final_snapshot: bool | None = None) -> StopResult:
         """POST /api/v1/sandboxes/{id}/stop."""
@@ -782,6 +1389,8 @@ class Ring0Client:
         max_output_bytes: int | None = None,
         freeze_on_failure: bool | None = None,
         freeze_ttl_hours: int | None = None,
+        callback_url: str | None = None,
+        callback_secret: str | None = None,
         idempotency_key: str | None = None,
     ) -> RunStatus:
         """POST /api/v1/sandboxes/{id}/runs."""
@@ -798,6 +1407,10 @@ class Ring0Client:
             payload["freeze_on_failure"] = bool(freeze_on_failure)
         if freeze_ttl_hours is not None:
             payload["freeze_ttl_hours"] = int(freeze_ttl_hours)
+        if callback_url is not None:
+            payload["callback_url"] = callback_url
+        if callback_secret is not None:
+            payload["callback_secret"] = callback_secret
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         data = self._request(
             "POST",
@@ -835,6 +1448,25 @@ class Ring0Client:
             query={"offset": offset, "limit": limit, "wait_ms": wait_ms},
         )
         return RunOutputResult.from_dict(data)
+
+    def wait_run(
+        self,
+        sandbox_id: str,
+        run_id: str,
+        *,
+        timeout_secs: int | None = None,
+    ) -> RunStatus:
+        """POST /api/v1/sandboxes/{id}/runs/{run_id}/wait."""
+        effective_wait = min(int(timeout_secs), 120) if timeout_secs and timeout_secs > 0 else 30
+        req_timeout = max(self.timeout, float(effective_wait + 15))
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/runs/{_quote(run_id)}/wait",
+            query={"timeout_secs": timeout_secs} if timeout_secs is not None else None,
+            body={},
+            timeout=req_timeout,
+        )
+        return RunStatus.from_dict(data)
 
     def cancel_run(self, sandbox_id: str, run_id: str) -> RunStatus:
         """POST /api/v1/sandboxes/{id}/runs/{run_id}/cancel."""
@@ -1076,15 +1708,188 @@ class Ring0Client:
     ) -> DesktopInputResult:
         """POST /api/v1/sandboxes/{id}/desktop/input."""
         if isinstance(action, Mapping):
-            payload = dict(action)
+            payload = {k: v for k, v in action.items() if v is not None}
         else:
-            payload = {"action": action, **kwargs}
+            payload = {"action": action, **{k: v for k, v in kwargs.items() if v is not None}}
         data = self._request(
             "POST",
             f"/sandboxes/{_quote(sandbox_id)}/desktop/input",
             body=payload,
         )
         return DesktopInputResult.from_dict(data)
+
+    def mouse_click(
+        self,
+        sandbox_id: str,
+        x: int,
+        y: int,
+        *,
+        button: int = 1,
+        count: int = 1,
+        modifiers: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Click at (x, y) with optional button (1..=3), repeat count (1..=10), and modifiers."""
+        payload: dict[str, Any] = {
+            "action": "mouse_click",
+            "x": int(x),
+            "y": int(y),
+            "button": int(button),
+            "count": int(count),
+        }
+        if modifiers is not None:
+            payload["modifiers"] = [str(m) for m in modifiers]
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def double_click(
+        self,
+        sandbox_id: str,
+        x: int,
+        y: int,
+        *,
+        button: int = 1,
+        modifiers: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Double-click at (x, y) with optional button (1..=3) and modifiers."""
+        payload: dict[str, Any] = {
+            "action": "double_click",
+            "x": int(x),
+            "y": int(y),
+            "button": int(button),
+        }
+        if modifiers is not None:
+            payload["modifiers"] = [str(m) for m in modifiers]
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def mouse_down(
+        self,
+        sandbox_id: str,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        button: int = 1,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Press and hold a mouse button (optionally moving to x/y first)."""
+        payload: dict[str, Any] = {
+            "action": "mouse_down",
+            "button": int(button),
+        }
+        if x is not None:
+            payload["x"] = int(x)
+        if y is not None:
+            payload["y"] = int(y)
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def mouse_up(
+        self,
+        sandbox_id: str,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        button: int = 1,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Release a held mouse button (optionally moving to x/y first)."""
+        payload: dict[str, Any] = {
+            "action": "mouse_up",
+            "button": int(button),
+        }
+        if x is not None:
+            payload["x"] = int(x)
+        if y is not None:
+            payload["y"] = int(y)
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def mouse_drag(
+        self,
+        sandbox_id: str,
+        x: int,
+        y: int,
+        end_x: int,
+        end_y: int,
+        *,
+        button: int = 1,
+        steps: int | None = None,
+        modifiers: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Drag from (x, y) to (end_x, end_y) with optional button, steps, and modifiers."""
+        payload: dict[str, Any] = {
+            "action": "mouse_drag",
+            "x": int(x),
+            "y": int(y),
+            "end_x": int(end_x),
+            "end_y": int(end_y),
+            "button": int(button),
+        }
+        if steps is not None:
+            payload["steps"] = int(steps)
+        if modifiers is not None:
+            payload["modifiers"] = [str(m) for m in modifiers]
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def key_down(
+        self,
+        sandbox_id: str,
+        key: str,
+        *,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Press and hold a keyboard key until released with key_up."""
+        payload: dict[str, Any] = {"action": "key_down", "key": key}
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def key_up(
+        self,
+        sandbox_id: str,
+        key: str,
+        *,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Release a previously held keyboard key."""
+        payload: dict[str, Any] = {"action": "key_up", "key": key}
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
+
+    def desktop_scroll(
+        self,
+        sandbox_id: str,
+        x: int,
+        y: int,
+        *,
+        delta_y: int = 0,
+        delta_x: int = 0,
+        modifiers: Sequence[str] | None = None,
+        target: str | None = None,
+    ) -> DesktopInputResult:
+        """Scroll vertically (delta_y) and/or horizontally (delta_x) with optional modifiers."""
+        payload: dict[str, Any] = {
+            "action": "scroll",
+            "x": int(x),
+            "y": int(y),
+            "delta_y": int(delta_y),
+            "delta_x": int(delta_x),
+        }
+        if modifiers is not None:
+            payload["modifiers"] = [str(m) for m in modifiers]
+        if target is not None:
+            payload["target"] = target
+        return self.desktop_input(sandbox_id, payload)
 
     def start_browser(
         self,
@@ -1423,6 +2228,7 @@ class Ring0Client:
         *,
         name: str,
         scopes: list[str] | None = None,
+        sandbox_ids: list[str] | None = None,
         org_id: str | None = None,
         plan: str | None = None,
         expires_in_days: int | None = None,
@@ -1433,6 +2239,8 @@ class Ring0Client:
         payload: dict[str, Any] = {"name": name}
         if scopes is not None:
             payload["scopes"] = list(scopes)
+        if sandbox_ids is not None:
+            payload["sandbox_ids"] = list(sandbox_ids)
         if org_id is not None:
             payload["org_id"] = org_id
         if plan is not None:
@@ -1444,6 +2252,41 @@ class Ring0Client:
         if include_admin_scopes is not None:
             payload["include_admin_scopes"] = bool(include_admin_scopes)
         data = self._request("POST", "/api-keys", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def get_self_api_key(self) -> ApiKeySelfView:
+        """GET /api/v1/api-keys/self."""
+        data = self._request("GET", "/api-keys/self")
+        return ApiKeySelfView.from_dict(data)
+
+    def attenuate_api_key(
+        self,
+        *,
+        name: str | None = None,
+        scopes: list[str] | None = None,
+        sandbox_ids: list[str] | None = None,
+        expires_in_secs: int | None = None,
+        expires_in_days: int | None = None,
+        max_ttl_secs: int | None = None,
+        ttl_preset: str | None = None,
+    ) -> ApiKeyView:
+        """POST /api/v1/api-keys/attenuate."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if scopes is not None:
+            payload["scopes"] = list(scopes)
+        if sandbox_ids is not None:
+            payload["sandbox_ids"] = list(sandbox_ids)
+        if expires_in_secs is not None:
+            payload["expires_in_secs"] = int(expires_in_secs)
+        if expires_in_days is not None:
+            payload["expires_in_days"] = int(expires_in_days)
+        if max_ttl_secs is not None:
+            payload["max_ttl_secs"] = int(max_ttl_secs)
+        if ttl_preset is not None:
+            payload["ttl_preset"] = ttl_preset
+        data = self._request("POST", "/api-keys/attenuate", body=payload)
         return ApiKeyView.from_dict(data)
 
     def lock_api_key(self, key_id: str, *, scopes: list[str] | None = None) -> ApiKeyView:
@@ -1481,9 +2324,10 @@ class Ring0Client:
         data = self._request("PATCH", f"/api-keys/{_quote(key_id)}/scopes", body=payload)
         return ApiKeyView.from_dict(data)
 
-    def revoke_api_key(self, key_id: str) -> None:
+    def revoke_api_key(self, key_id: str, *, cascade: bool | None = None) -> None:
         """DELETE /api/v1/api-keys/{id} (204 No Content)."""
-        self._request("DELETE", f"/api-keys/{_quote(key_id)}", expect_empty=True)
+        query = None if cascade is None else {"cascade": "true" if cascade else "false"}
+        self._request("DELETE", f"/api-keys/{_quote(key_id)}", query=query, expect_empty=True)
 
     def list_orgs(self) -> tuple[str, list[OrgSummaryView]]:
         """GET /api/v1/orgs. Returns `(active_org_id, orgs)`."""
@@ -1670,6 +2514,7 @@ class Ring0Client:
         name: str | None = None,
         mode: str | None = None,
         labels: list[str] | None = None,
+        sandbox_labels: Mapping[str, str] | None = None,
         max_compute_cost_usd: float | None = None,
         max_llm_spend_usd: float | None = None,
         budgets: list[BudgetRule | Mapping[str, Any]] | None = None,
@@ -1684,6 +2529,8 @@ class Ring0Client:
             payload["mode"] = mode
         if labels is not None:
             payload["labels"] = list(labels)
+        if sandbox_labels is not None:
+            payload["sandbox_labels"] = {str(k): str(v) for k, v in sandbox_labels.items()}
         if max_compute_cost_usd is not None:
             payload["max_compute_cost_usd"] = float(max_compute_cost_usd)
         if max_llm_spend_usd is not None:
@@ -2050,6 +2897,50 @@ class Ring0Client:
         return dict(
             self._request("GET", f"/integrations/github-actions/jobs/{_quote(job_id)}") or {}
         )
+
+    def debug_gha_job(
+        self,
+        job_id: str,
+        *,
+        name: str | None = None,
+        size: str | None = None,
+        ttl_secs: int | None = None,
+        network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
+        include_snapshot: bool | None = None,
+        race_count: int | None = None,
+    ) -> DebugGhaJobResult:
+        """POST /api/v1/integrations/github-actions/jobs/{job_id}/debug."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if size is not None:
+            payload["size"] = size
+        if ttl_secs is not None:
+            payload["ttl_secs"] = int(ttl_secs)
+        if network_policy is not None:
+            payload["network_policy"] = (
+                network_policy.to_dict()
+                if isinstance(network_policy, NetworkPolicy)
+                else dict(network_policy)
+            )
+        if include_snapshot is not None:
+            payload["include_snapshot"] = bool(include_snapshot)
+        if race_count is not None:
+            payload["race_count"] = int(race_count)
+        data = self._request(
+            "POST",
+            f"/integrations/github-actions/jobs/{_quote(job_id)}/debug",
+            body=payload,
+        )
+        return DebugGhaJobResult.from_dict(data)
+
+    def get_gha_job_right_sizing(self, job_id: str) -> RightSizingAdvice:
+        """GET /api/v1/integrations/github-actions/jobs/{job_id}/right-sizing."""
+        data = self._request(
+            "GET",
+            f"/integrations/github-actions/jobs/{_quote(job_id)}/right-sizing",
+        )
+        return RightSizingAdvice.from_dict(data)
 
     # ------------------------------------------------------------------
     # Account, Billing Checkout/Portal, Prompt, Environments, OAuth & GitHub App
@@ -2581,6 +3472,47 @@ class Ring0Client:
         return TestSlackApprovalsResult.from_dict(data or {})
 
     # ------------------------------------------------------------------
+    # Organization OpenTelemetry OTLP/HTTP Exporter (Pro & Scale)
+    # ------------------------------------------------------------------
+
+    def get_otel_config(self) -> OtelExporterConfig:
+        """GET /api/v1/observability/otel."""
+        data = self._request("GET", "/observability/otel")
+        return OtelExporterConfig.from_dict(data or {})
+
+    def set_otel_config(
+        self,
+        *,
+        enabled: bool,
+        endpoint_url: str,
+        headers: Mapping[str, str] | None = None,
+        auth_secret_ref: str | None = None,
+        include_events: Sequence[str] | None = None,
+    ) -> OtelExporterConfig:
+        """PUT /api/v1/observability/otel."""
+        payload: dict[str, Any] = {
+            "enabled": bool(enabled),
+            "endpoint_url": endpoint_url,
+        }
+        if headers is not None:
+            payload["headers"] = dict(headers)
+        if auth_secret_ref is not None:
+            payload["auth_secret_ref"] = auth_secret_ref
+        if include_events is not None:
+            payload["include_events"] = list(include_events)
+        data = self._request("PUT", "/observability/otel", body=payload)
+        return OtelExporterConfig.from_dict(data or {})
+
+    def delete_otel_config(self) -> dict[str, Any]:
+        """DELETE /api/v1/observability/otel."""
+        return dict(self._request("DELETE", "/observability/otel") or {})
+
+    def test_otel_config(self) -> OtelTestResult:
+        """POST /api/v1/observability/otel/test."""
+        data = self._request("POST", "/observability/otel/test", body={})
+        return OtelTestResult.from_dict(data or {})
+
+    # ------------------------------------------------------------------
     # Batch Evals
     # ------------------------------------------------------------------
 
@@ -2607,6 +3539,7 @@ class Ring0Client:
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         max_llm_spend_usd: float | None = None,
         freeze_on_failure: bool | None = None,
+        labels: Mapping[str, str] | None = None,
     ) -> EvalRunRecord:
         """POST /api/v1/evals."""
         payload: dict[str, Any] = {
@@ -2640,6 +3573,8 @@ class Ring0Client:
             payload["max_llm_spend_usd"] = float(max_llm_spend_usd)
         if freeze_on_failure is not None:
             payload["freeze_on_failure"] = bool(freeze_on_failure)
+        if labels is not None:
+            payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         data = self._request("POST", "/evals", body=payload)
         raw = data.get("eval") if isinstance(data, Mapping) and "eval" in data else data
         return EvalRunRecord.from_dict(raw or {})
@@ -3310,3 +4245,124 @@ class Ring0Client:
             body={"action": action, "note": note},
         )
         return ReconcileAuthorityGrantResult.from_dict(data or {})
+
+    # -------------------------------------------------------------------------
+    # BYO Upstream Egress Proxy & OIDC Workload Identity / Cloud WIF
+    # -------------------------------------------------------------------------
+
+    def test_upstream_proxy(
+        self,
+        sandbox_id: str,
+        *,
+        upstream_proxy: UpstreamProxyConfig | Mapping[str, Any] | None = None,
+        timeout_secs: int | None = None,
+    ) -> TestUpstreamProxyResult:
+        """POST /api/v1/sandboxes/{id}/network-policy/test-upstream"""
+        payload: dict[str, Any] = {}
+        if upstream_proxy is not None:
+            payload["upstream_proxy"] = (
+                upstream_proxy.to_dict()
+                if isinstance(upstream_proxy, UpstreamProxyConfig)
+                else dict(upstream_proxy)
+            )
+        if timeout_secs is not None:
+            payload["timeout_secs"] = int(timeout_secs)
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id, 'sandbox_id')}/network-policy/test-upstream",
+            body=payload,
+        )
+        return TestUpstreamProxyResult.from_dict(data or {})
+
+    def mint_sandbox_oidc_token(
+        self,
+        sandbox_id: str,
+        *,
+        audience: str,
+        ttl_secs: int | None = None,
+        grant_id: str | None = None,
+    ) -> MintSandboxOidcTokenResult:
+        """POST /api/v1/sandboxes/{id}/oidc-token"""
+        payload: dict[str, Any] = {"audience": audience}
+        if ttl_secs is not None:
+            payload["ttl_secs"] = int(ttl_secs)
+        if grant_id is not None:
+            payload["grant_id"] = grant_id
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id, 'sandbox_id')}/oidc-token",
+            body=payload,
+        )
+        return MintSandboxOidcTokenResult.from_dict(data or {})
+
+    def get_oidc_jwks(self) -> OidcJwksResult:
+        """GET /.well-known/jwks.json"""
+        data = self._request("GET", "/.well-known/jwks.json", auth=False, retry=True)
+        return OidcJwksResult.from_dict(data or {})
+
+    def list_oidc_trust_bindings(self) -> list[OidcTrustBinding]:
+        """GET /api/v1/auth/oidc-trust-bindings"""
+        data = self._request("GET", "/auth/oidc-trust-bindings", retry=True)
+        return [OidcTrustBinding.from_dict(item) for item in (data or [])]
+
+    def create_oidc_trust_binding(
+        self,
+        *,
+        name: str,
+        issuer: str,
+        audience: str,
+        granted_scopes: list[str],
+        jwks_uri: str | None = None,
+        subject_pattern: str | None = None,
+        claim_match: Mapping[str, str] | None = None,
+        max_ttl_secs: int | None = None,
+    ) -> OidcTrustBinding:
+        """POST /api/v1/auth/oidc-trust-bindings"""
+        payload: dict[str, Any] = {
+            "name": name,
+            "issuer": issuer,
+            "audience": audience,
+            "granted_scopes": list(granted_scopes),
+        }
+        if jwks_uri is not None:
+            payload["jwks_uri"] = jwks_uri
+        if subject_pattern is not None:
+            payload["subject_pattern"] = subject_pattern
+        if claim_match is not None:
+            payload["claim_match"] = dict(claim_match)
+        if max_ttl_secs is not None:
+            payload["max_ttl_secs"] = int(max_ttl_secs)
+        data = self._request("POST", "/auth/oidc-trust-bindings", body=payload)
+        return OidcTrustBinding.from_dict(data or {})
+
+    def delete_oidc_trust_binding(self, binding_id: str) -> None:
+        """DELETE /api/v1/auth/oidc-trust-bindings/{id}"""
+        self._request(
+            "DELETE",
+            f"/auth/oidc-trust-bindings/{_quote(binding_id, 'binding_id')}",
+            expect_empty=True,
+        )
+
+    def exchange_oidc_token(
+        self,
+        *,
+        binding_id: str,
+        token: str,
+        ttl_secs: int | None = None,
+    ) -> OidcTokenExchangeResult:
+        """POST /api/v1/auth/oidc/exchange"""
+        if not isinstance(binding_id, str) or not binding_id.strip():
+            raise Ring0Error(
+                "binding_id is required for OIDC token exchange",
+                code="invalid_argument",
+            )
+        if not isinstance(token, str) or not token.strip():
+            raise Ring0Error(
+                "token is required for OIDC token exchange",
+                code="invalid_argument",
+            )
+        payload: dict[str, Any] = {"binding_id": binding_id.strip(), "token": token}
+        if ttl_secs is not None:
+            payload["ttl_secs"] = int(ttl_secs)
+        data = self._request("POST", "/auth/oidc/exchange", body=payload, auth=False)
+        return OidcTokenExchangeResult.from_dict(data or {})

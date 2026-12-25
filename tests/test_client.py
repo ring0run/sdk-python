@@ -975,6 +975,93 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertEqual(inp.duration_ms, 3)
         self.assertEqual(self.server.recorded[-1]["body"], {"action": "type_text", "text": "hello"})
 
+        self.client.mouse_click("sbx-1", 120, 240, button=1, count=3, modifiers=["ctrl", "shift"])
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {
+                "action": "mouse_click",
+                "x": 120,
+                "y": 240,
+                "button": 1,
+                "count": 3,
+                "modifiers": ["ctrl", "shift"],
+            },
+        )
+
+        self.client.double_click("sbx-1", 150, 160, modifiers=["alt"])
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {"action": "double_click", "x": 150, "y": 160, "button": 1, "modifiers": ["alt"]},
+        )
+
+        self.client.mouse_down("sbx-1", x=10, y=20, button=3)
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {"action": "mouse_down", "button": 3, "x": 10, "y": 20},
+        )
+
+        self.client.mouse_up("sbx-1", button=3)
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {"action": "mouse_up", "button": 3},
+        )
+
+        self.client.mouse_drag(
+            "sbx-1",
+            100,
+            200,
+            500,
+            450,
+            button=1,
+            steps=15,
+            modifiers=["shift"],
+        )
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {
+                "action": "mouse_drag",
+                "x": 100,
+                "y": 200,
+                "end_x": 500,
+                "end_y": 450,
+                "button": 1,
+                "steps": 15,
+                "modifiers": ["shift"],
+            },
+        )
+
+        self.client.key_down("sbx-1", "cmd", target="browser")
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {"action": "key_down", "key": "cmd", "target": "browser"},
+        )
+
+        self.client.key_up("sbx-1", "super", target="browser")
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {"action": "key_up", "key": "super", "target": "browser"},
+        )
+
+        self.client.desktop_scroll(
+            "sbx-1",
+            400,
+            300,
+            delta_y=2,
+            delta_x=-6,
+            modifiers=["ctrl"],
+        )
+        self.assertEqual(
+            self.server.recorded[-1]["body"],
+            {
+                "action": "scroll",
+                "x": 400,
+                "y": 300,
+                "delta_y": 2,
+                "delta_x": -6,
+                "modifiers": ["ctrl"],
+            },
+        )
+
         self.assertTrue(self.client.stop_desktop("sbx-1").stopped)
 
         snap = self.client.create_snapshot("sbx-1", label="ckpt", archive=True)
@@ -2293,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                184,
-                f"expected 184 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                212,
+                f"expected 212 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -4309,6 +4396,1328 @@ class TestApiParity(unittest.TestCase):
         self.assertTrue(Sandbox.from_dict({**base, "deletion_protection": True}).deletion_protection)
         self.assertFalse(hasattr(self.client, "set_deletion_protection"))
         self.assertFalse(hasattr(self.client, "set_sandbox_deletion_protection"))
+
+
+    def test_create_sandbox_serializes_server_side_secrets(self) -> None:
+        from ring0_sdk import SandboxSecretAttachSpec
+
+        captured: list[dict[str, object]] = []
+
+        def fake_request(method: str, path: str, **kwargs: object) -> dict[str, object]:
+            captured.append({"method": method, "path": path, "body": kwargs.get("body")})
+            return {
+                "id": "sbx-sec-py",
+                "size": "small",
+                "region": "us-east",
+                "state": "running",
+                "nested_kvm": False,
+                "generation": 1,
+                "node_id": "n-1",
+                "ssh_command": "ring0 ssh sbx-sec-py",
+                "preview_base_url": "https://on.ring0.run/s/sbx-sec-py",
+                "idle_hibernate_secs": 1800,
+                "hard_ttl_secs": 86400,
+                "last_state_change_unix": 0,
+                "created_at": "2026-12-24T00:00:00Z",
+            }
+
+        with mock.patch.object(self.client, "_request", side_effect=fake_request):
+            sbx = self.client.create_sandbox(
+                name="secret-py",
+                size="small",
+                secrets=[
+                    "ANTHROPIC_API_KEY",
+                    SandboxSecretAttachSpec(
+                        name="prod_openai",
+                        env="OPENAI_API_KEY",
+                        header="Authorization",
+                        domains=["api.openai.com"],
+                    ),
+                ],
+            )
+        self.assertEqual(sbx.id, "sbx-sec-py")
+        self.assertEqual(len(captured), 1)
+        body = captured[0]["body"]
+        assert isinstance(body, dict)
+        self.assertEqual(
+            body["secrets"],
+            [
+                "ANTHROPIC_API_KEY",
+                {
+                    "name": "prod_openai",
+                    "env": "OPENAI_API_KEY",
+                    "header": "Authorization",
+                    "domains": ["api.openai.com"],
+                },
+            ],
+        )
+
+    def test_should_retry_false_short_circuits_and_lifecycle_dx_endpoints(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        attempts = 0
+
+        def fake_open_fail(req: Any, timeout: Any = None) -> Any:
+            nonlocal attempts
+            attempts += 1
+            hdrs = email.message.Message()
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Should-Retry"] = "false"
+            hdrs["Retry-After"] = "0"
+            raise urllib.error.HTTPError(
+                req.full_url,
+                503,
+                "Service Unavailable",
+                hdrs,
+                io.BytesIO(b'{"error":"maintenance","message":"do not retry"}'),
+            )
+
+        fast_client = Ring0Client(
+            api_key="r0_test",
+            api_url="https://api.ring0.test",
+            retry_attempts=3,
+            retry_base_secs=0.001,
+        )
+        with patch("ring0_sdk.client._NO_REDIRECT_OPENER.open", side_effect=fake_open_fail):
+            with self.assertRaises(Ring0Error) as ctx:
+                fast_client.get_sandbox("sbx-1")
+        self.assertEqual(attempts, 1)
+        self.assertIs(ctx.exception.should_retry, False)
+
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            **kwargs: Any,
+        ) -> Any:
+            calls.append((method, path, body))
+            if path.endswith("/keep-awake"):
+                return {
+                    "sandbox_id": "sbx-1",
+                    "active": method != "DELETE",
+                    "keep_awake_until_unix": None if method == "DELETE" else 1700003600,
+                    "remaining_secs": 0 if method == "DELETE" else 3600,
+                }
+            if path.endswith("/timeline"):
+                return {
+                    "sandbox_id": "sbx-1",
+                    "termination_reason": "compute_spend_cap_exceeded",
+                    "events": [
+                        {
+                            "id": "tle-1",
+                            "sandbox_id": "sbx-1",
+                            "event_type": "spend_cap_triggered",
+                            "state": "hibernated",
+                            "reason": "compute_spend_cap_exceeded",
+                            "cost_nanodollars": 500000000,
+                            "cost_usd": 0.5,
+                            "billed_running_secs": 100,
+                            "ts_unix": 1700000500,
+                            "created_at": "2026-12-24T00:08:20Z",
+                        }
+                    ],
+                    "total": 1,
+                    "limit": 50,
+                    "has_more": False,
+                }
+            if path == "/docs/ask":
+                return {
+                    "query": "keep-awake",
+                    "answer": "Use POST /api/v1/sandboxes/{id}/keep-awake",
+                    "results": [
+                        {
+                            "title": "Keep Awake",
+                            "section": "CLI",
+                            "score": 7.5,
+                            "snippet": "ring0 keep-awake",
+                            "canonical_url": "https://ring0.run/docs/cli",
+                            "markdown_url": "https://ring0.run/docs/cli.md",
+                            "source": "llms-full.txt",
+                        }
+                    ],
+                    "index_sections": 40,
+                    "llms_full_url": "https://ring0.run/llms-full.txt",
+                }
+            if path.endswith("/wake"):
+                return {
+                    "sandbox": _sample_sandbox(id="sbx-1"),
+                    "wake_ms": 380,
+                    "generation": 2,
+                    "rebooted": True,
+                }
+            return _sample_sandbox(
+                id="sbx-1",
+                max_compute_cost_usd=2.0,
+                compute_cost_action="hibernate",
+            )
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            sbx = self.client.create_sandbox(
+                name="cap-py",
+                max_compute_cost_usd=2.0,
+                compute_cost_action="hibernate",
+            )
+            self.assertEqual(sbx.max_compute_cost_usd, 2.0)
+            self.assertEqual(sbx.compute_cost_action, "hibernate")
+            lease = self.client.set_keep_awake("sbx-1", duration_secs=3600)
+            self.assertTrue(lease.active)
+            self.assertTrue(self.client.get_keep_awake("sbx-1").active)
+            self.assertFalse(self.client.release_keep_awake("sbx-1").active)
+            woke = self.client.wake_sandbox("sbx-1", reboot=True)
+            self.assertTrue(woke.rebooted)
+            tl = self.client.get_sandbox_timeline("sbx-1", since=1700000000, limit=50)
+            self.assertEqual(tl.termination_reason, "compute_spend_cap_exceeded")
+            self.assertEqual(len(tl.events), 1)
+            docs = self.client.ask_docs("keep-awake", limit=3)
+            self.assertEqual(docs.results[0].markdown_url, "https://ring0.run/docs/cli.md")
+
+
+    def test_ephemeral_create_fork_and_stop(self) -> None:
+        from ring0_sdk.models import Sandbox, StopResult
+
+        seen: list[tuple[str, str, dict | None]] = []
+
+        def fake_request(method: str, path: str, *, body=None, headers=None, query=None, **kwargs):
+            seen.append((method, path, body))
+            if method == "POST" and path == "/sandboxes":
+                return {
+                    "id": "sbx-eph-py",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-eph-py",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-eph-py",
+                    "idle_hibernate_secs": 600,
+                    "hard_ttl_secs": 86400,
+                    "ttl_action": "destroy",
+                    "ephemeral": True,
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            if method == "POST" and path == "/sandboxes/sbx-eph-py/fork":
+                return {
+                    "id": "sbx-eph-py-child",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 2,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-eph-py-child",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-eph-py-child",
+                    "idle_hibernate_secs": 600,
+                    "hard_ttl_secs": 86400,
+                    "ttl_action": "destroy" if (body or {}).get("ephemeral") else "stop",
+                    "ephemeral": bool((body or {}).get("ephemeral", False)),
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            raise AssertionError(f"unexpected call {method} {path}")
+
+        orig = self.client._request
+        self.client._request = fake_request  # type: ignore[method-assign]
+        try:
+            sbx = self.client.create_sandbox(name="scratch", size="small", ephemeral=True)
+            self.assertTrue(sbx.ephemeral)
+            self.assertEqual(seen[0][2]["ephemeral"], True)
+
+            eph_child = self.client.fork_sandbox("sbx-eph-py", ephemeral=True)
+            self.assertTrue(eph_child.ephemeral)
+            self.assertEqual(seen[1][2]["ephemeral"], True)
+
+            promoted = self.client.fork_sandbox("sbx-eph-py", ephemeral=False)
+            self.assertFalse(promoted.ephemeral)
+            self.assertEqual(seen[2][2]["ephemeral"], False)
+        finally:
+            self.client._request = orig  # type: ignore[method-assign]
+
+        stopped = StopResult.from_dict(
+            {
+                "sandbox": {
+                    "id": "sbx-eph-py",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "stopped",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-eph-py",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-eph-py",
+                    "idle_hibernate_secs": 600,
+                    "hard_ttl_secs": 86400,
+                    "ttl_action": "destroy",
+                    "ephemeral": True,
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                },
+                "snapshot_id": "",
+                "destroyed": True,
+            }
+        )
+        self.assertTrue(stopped.destroyed)
+        self.assertTrue(stopped.sandbox.ephemeral)
+        self.assertFalse(
+            Sandbox.from_dict(
+                {
+                    "id": "sbx-persist-py",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-persist-py",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-persist-py",
+                    "idle_hibernate_secs": 600,
+                    "hard_ttl_secs": 86400,
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            ).ephemeral
+        )
+
+    def test_gha_debug_and_right_sizing_advice(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any, Any]] = []
+
+        def fake_request(method: str, path: str, *, query: Any = None, body: Any = None, **_: Any) -> Any:
+            calls.append((method, path, query, body))
+            if method == "POST" and path == "/integrations/github-actions/jobs/ghaj-1/debug":
+                return {
+                    "sandbox": _sample_sandbox(id="sbx-dbg-ci", name="ci-debug-1", size="small"),
+                    "sandboxes": [_sample_sandbox(id="sbx-dbg-ci", name="ci-debug-1", size="small")],
+                    "job_id": "ghaj-1",
+                    "github_job_id": 901,
+                    "github_run_id": 42,
+                    "repo_full_name": "acme/app",
+                    "head_sha": "abcdef1234567",
+                    "head_branch": "main",
+                    "size": "small",
+                    "ttl_secs": 7200,
+                    "race_count": 1,
+                    "secret_free": True,
+                    "debug_metadata_path": "/root/.ring0-ci-debug.json",
+                    "repro_script_path": "/root/ring0-ci-repro.sh",
+                    "ssh_command": "ring0 ssh sbx-dbg-ci",
+                    "verification": {
+                        "repo_full_name": "acme/app",
+                        "github_job_id": 901,
+                        "github_run_id": 42,
+                        "poll_job_api_path": "/api/v1/integrations/github-actions/jobs/ghaj-1",
+                    },
+                }
+            if method == "GET" and path in (
+                "/sandboxes/sbx-1/right-sizing",
+                "/integrations/github-actions/jobs/ghaj-1/right-sizing",
+            ):
+                is_job = "/jobs/" in path
+                return {
+                    "target_kind": "gha_job" if is_job else "sandbox",
+                    "target_id": "ghaj-1" if is_job else "sbx-1",
+                    "range": None if is_job else "24h",
+                    "recommendation": "downsize",
+                    "confidence": "high",
+                    "current_size": "default",
+                    "recommended_size": "small",
+                    "current_spec": {
+                        "size": "default",
+                        "vcpus": 4,
+                        "memory_mib": 8192,
+                        "disk_gib": 80,
+                        "hourly_usd": 0.072,
+                        "monthly_usd": 52.56,
+                    },
+                    "recommended_spec": {
+                        "size": "small",
+                        "vcpus": 2,
+                        "memory_mib": 4096,
+                        "disk_gib": 50,
+                        "hourly_usd": 0.036,
+                        "monthly_usd": 26.28,
+                    },
+                    "plan_allows_recommended": True,
+                    "min_samples_required": 2 if is_job else 3,
+                    "telemetry": {
+                        "sample_count": 12,
+                        "sample_duration_secs": 240,
+                        "avg_cpu_pct": 12.5,
+                        "p95_cpu_pct": 18.0,
+                        "peak_cpu_pct": 22.0,
+                        "avg_ram_mib": 1200.0,
+                        "p95_ram_mib": 1400.0,
+                        "peak_ram_mib": 1500.0,
+                        "ram_total_mib": 8192.0,
+                        "p95_ram_pct": 17.09,
+                        "peak_ram_pct": 18.31,
+                        "oom_kills": 0,
+                    },
+                    "estimated_hourly_savings_usd": 0.036,
+                    "estimated_monthly_savings_usd": 26.28,
+                    "estimated_hourly_cost_delta_usd": -0.036,
+                    "estimated_monthly_cost_delta_usd": -26.28,
+                    "savings_pct": 50.0,
+                    "vcpu_delta": -2,
+                    "memory_mib_delta": -4096,
+                    "per_job_estimated_savings_usd": 0.006 if is_job else None,
+                    "reasons": ["Observed CPU and RAM fit comfortably on small."],
+                    "resize_action": None
+                    if is_job
+                    else {
+                        "method": "PATCH",
+                        "path": "/api/v1/sandboxes/sbx-1/resize",
+                        "target_size": "small",
+                        "cli_command": "ring0 resize sbx-1 --size small",
+                    },
+                    "gha_label_hint": "runs-on: [self-hosted, ring0, ring0-small]" if is_job else None,
+                }
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            dbg = self.client.debug_gha_job(
+                "ghaj-1",
+                name="ci-debug-1",
+                size="small",
+                ttl_secs=7200,
+                include_snapshot=True,
+            )
+            self.assertEqual(dbg.sandbox.id, "sbx-dbg-ci")
+            self.assertTrue(dbg.secret_free)
+            self.assertEqual(dbg.debug_metadata_path, "/root/.ring0-ci-debug.json")
+            self.assertEqual(dbg.verification.github_run_id, 42)
+
+            sbx_rs = self.client.get_sandbox_right_sizing("sbx-1", range="24h")
+            self.assertEqual(sbx_rs.recommendation, "downsize")
+            self.assertEqual(sbx_rs.recommended_size, "small")
+            self.assertAlmostEqual(sbx_rs.estimated_monthly_savings_usd, 26.28)
+            assert sbx_rs.resize_action is not None
+            self.assertEqual(sbx_rs.resize_action.path, "/api/v1/sandboxes/sbx-1/resize")
+
+            job_rs = self.client.get_gha_job_right_sizing("ghaj-1")
+            self.assertEqual(job_rs.target_kind, "gha_job")
+            self.assertEqual(job_rs.gha_label_hint, "runs-on: [self-hosted, ring0, ring0-small]")
+
+        self.assertEqual(calls[0][0], "POST")
+        self.assertEqual(calls[0][1], "/integrations/github-actions/jobs/ghaj-1/debug")
+        self.assertEqual(calls[1][1], "/sandboxes/sbx-1/right-sizing")
+        self.assertEqual(calls[1][2], {"range": "24h"})
+        self.assertEqual(calls[2][1], "/integrations/github-actions/jobs/ghaj-1/right-sizing")
+
+
+    def test_l7_rules_json_body_secret_lifecycle_grace_and_wait_run(self) -> None:
+        from unittest.mock import patch
+        from ring0_sdk import CredentialRule, L7Rule, NetworkPolicy
+
+        calls: list[dict[str, Any]] = []
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            headers: Any = None,
+            timeout: Any = None,
+            expect_empty: bool = False,
+        ) -> Any:
+            calls.append(
+                {
+                    "method": method,
+                    "path": path,
+                    "body": body,
+                    "query": query,
+                    "timeout": timeout,
+                }
+            )
+            if method == "POST" and path == "/sandboxes":
+                return {
+                    "id": "sbx-l7",
+                    "size": "micro",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-l7",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-l7",
+                    "idle_hibernate_secs": 0,
+                    "hard_ttl_secs": 86400,
+                    "pre_hibernate_grace_secs": body.get("pre_hibernate_grace_secs", 0),
+                    "pre_delete_grace_secs": body.get("pre_delete_grace_secs", 0),
+                    "network_policy": body.get("network_policy"),
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            if method == "PATCH" and path == "/sandboxes/sbx-l7":
+                return {
+                    "id": "sbx-l7",
+                    "size": "micro",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-l7",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-l7",
+                    "idle_hibernate_secs": 0,
+                    "hard_ttl_secs": 86400,
+                    "pre_hibernate_grace_secs": body.get("pre_hibernate_grace_secs", 0),
+                    "pre_delete_grace_secs": body.get("pre_delete_grace_secs", 0),
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            if method == "POST" and path == "/sandboxes/sbx-l7/runs":
+                return {
+                    "run_id": "run-l7-1",
+                    "sandbox_id": "sbx-l7",
+                    "cmd": body["cmd"],
+                    "cwd": "/workspace",
+                    "state": "running",
+                    "exit_code": None,
+                    "started_at_unix": 1700000000,
+                    "finished_at_unix": None,
+                    "duration_ms": 0,
+                    "total_bytes": 0,
+                    "retained_from_offset": 0,
+                    "truncated": False,
+                    "error": None,
+                    "output_retention_bytes": 16777216,
+                    "output_retention_secs": 86400,
+                    "callback_url": body.get("callback_url"),
+                }
+            if method == "POST" and path == "/sandboxes/sbx-l7/runs/run-l7-1/wait":
+                return {
+                    "run_id": "run-l7-1",
+                    "sandbox_id": "sbx-l7",
+                    "cmd": "echo hi",
+                    "cwd": "/workspace",
+                    "state": "exited",
+                    "exit_code": 0,
+                    "started_at_unix": 1700000000,
+                    "finished_at_unix": 1700000001,
+                    "duration_ms": 1000,
+                    "total_bytes": 3,
+                    "retained_from_offset": 0,
+                    "truncated": False,
+                    "error": None,
+                    "output_retention_bytes": 16777216,
+                    "output_retention_secs": 86400,
+                    "callback_url": "https://hooks.example.com/run",
+                }
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            pol = NetworkPolicy(
+                outbound="allow",
+                allow_domains=["api.example.com"],
+                credentials=[
+                    CredentialRule(
+                        domain="api.example.com",
+                        header_name="Authorization",
+                        placeholder="RING0_KEY",
+                        secret_ref="vault:api_key",
+                        inject_in_json_body=True,
+                    )
+                ],
+                l7_rules=[
+                    L7Rule(
+                        id="deny-admin",
+                        action="deny",
+                        domain="api.example.com",
+                        methods=["GET"],
+                        negate_methods=True,
+                        path_prefix="/admin",
+                        deny_status=403,
+                        deny_reason="admin writes blocked",
+                    )
+                ],
+            )
+            sbx = self.client.create_sandbox(
+                name="l7-py",
+                pre_hibernate_grace_secs=25,
+                pre_delete_grace_secs=12,
+                network_policy=pol,
+            )
+            self.assertEqual(sbx.pre_hibernate_grace_secs, 25)
+            self.assertEqual(sbx.pre_delete_grace_secs, 12)
+            assert sbx.network_policy is not None
+            self.assertEqual(sbx.network_policy.l7_rules[0].id, "deny-admin")
+            self.assertTrue(sbx.network_policy.credentials[0].inject_in_json_body)
+
+            patched = self.client.update_sandbox(
+                "sbx-l7", pre_hibernate_grace_secs=60, pre_delete_grace_secs=15
+            )
+            self.assertEqual(patched.pre_hibernate_grace_secs, 60)
+            self.assertEqual(patched.pre_delete_grace_secs, 15)
+
+            run = self.client.start_run(
+                "sbx-l7",
+                "echo hi",
+                callback_url="https://hooks.example.com/run",
+                callback_secret="vault:hook_secret",
+            )
+            self.assertEqual(run.callback_url, "https://hooks.example.com/run")
+
+            waited = self.client.wait_run("sbx-l7", "run-l7-1", timeout_secs=20)
+            self.assertEqual(waited.state, "exited")
+            self.assertEqual(waited.exit_code, 0)
+
+        wait_calls = [c for c in calls if c["path"] == "/sandboxes/sbx-l7/runs/run-l7-1/wait"]
+        self.assertEqual(len(wait_calls), 1)
+        self.assertEqual(wait_calls[0]["query"], {"timeout_secs": 20})
+        self.assertGreaterEqual(wait_calls[0]["timeout"], 35.0)
+
+
+    def test_named_sandboxes_otel_config_and_traceparent_hooks(self) -> None:
+        from ring0_sdk import (
+            NamedSandboxResult,
+            OtelExporterConfig,
+            OtelTestResult,
+            Ring0Client,
+            Ring0Error,
+            format_traceparent,
+            generate_traceparent,
+            is_valid_traceparent,
+            parse_traceparent,
+        )
+
+        # 1. W3C traceparent helpers
+        gen = generate_traceparent()
+        gen_tp = str(gen["traceparent"])
+        self.assertTrue(is_valid_traceparent(gen_tp))
+        parsed = parse_traceparent(gen_tp)
+        assert parsed is not None
+        self.assertEqual(parsed["version"], "00")
+        self.assertEqual(len(parsed["trace_id"]), 32)
+        self.assertEqual(len(parsed["span_id"]), 16)
+        self.assertEqual(
+            format_traceparent(parsed["trace_id"], parsed["span_id"], True),
+            gen_tp,
+        )
+        self.assertFalse(is_valid_traceparent("00-00000000000000000000000000000000-0123456789abcdef-01"))
+        self.assertFalse(is_valid_traceparent("00-0123456789abcdef0123456789abcdef-0000000000000000-01"))
+        self.assertFalse(is_valid_traceparent("bad-header"))
+
+        # 2. Callable tracer hook + traceparent propagation + named sandbox & OTel CRUD
+        recorded: list[dict[str, Any]] = []
+        spans: list[dict[str, Any]] = []
+        parent_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+        client = Ring0Client(
+            api_key="r0_test",
+            api_url="https://api.ring0.test",
+            otel_enabled=True,
+            traceparent=parent_tp,
+            tracer=lambda span: spans.append(span),
+        )
+
+        base_sbx = _sample_sandbox(
+            id="sbx-named-py",
+            name="pr-42-agent",
+            external_id="pr-42-agent",
+            ttl_warning_secs=300,
+        )
+
+        class _FakeResp:
+            def __init__(self, payload: Any, status: int = 200) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+                self.status = status
+                self.headers = {"content-type": "application/json"}
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+        def _fake_open(req: Any, timeout: float | None = None) -> _FakeResp:
+            method = req.get_method()
+            path = urllib.parse.urlparse(req.full_url).path
+            tp = req.get_header("Traceparent")
+            raw_body = req.data.decode("utf-8") if req.data else None
+            body = json.loads(raw_body) if raw_body else None
+            recorded.append({"method": method, "path": path, "traceparent": tp, "body": body})
+
+            if method == "PUT" and path == "/api/v1/sandboxes/named/pr-42-agent":
+                return _FakeResp({"sandbox": base_sbx, "created": True, "woken": False, "wake_ms": None}, 201)
+            if method == "GET" and path == "/api/v1/sandboxes/named/pr-42-agent":
+                return _FakeResp(base_sbx)
+            if method == "POST" and path == "/api/v1/sandboxes":
+                return _FakeResp(base_sbx, 201)
+            if method == "PATCH" and path == "/api/v1/sandboxes/sbx-named-py":
+                return _FakeResp({**base_sbx, "ttl_warning_secs": 180})
+            if method == "POST" and path == "/api/v1/sandboxes/sbx-named-py/commands":
+                return _FakeResp({"exit_code": 0, "stdout": "ok\n", "stderr": "", "duration_ms": 5, "truncated": False})
+            if path == "/api/v1/observability/otel" and method in ("GET", "PUT"):
+                return _FakeResp(
+                    {
+                        "configured": True,
+                        "enabled": True,
+                        "endpoint_url": "https://otlp.example.com/v1/traces",
+                        "header_keys": ["x-api-key"],
+                        "headers_preview": {"x-api-key": "••••"},
+                        "auth_secret_ref": "OTEL_TOKEN",
+                        "include_events": ["sandbox.lifecycle", "exec"],
+                        "available_events": ["sandbox.lifecycle", "exec", "dlp.block"],
+                        "plan_eligible": True,
+                        "exported_count": 1,
+                        "dropped_count": 0,
+                        "updated_at": "2026-12-24T00:00:00Z",
+                    }
+                )
+            if method == "POST" and path == "/api/v1/observability/otel/test":
+                return _FakeResp(
+                    {
+                        "delivered": True,
+                        "http_status": 200,
+                        "latency_ms": 14,
+                        "endpoint_url": "https://otlp.example.com/v1/traces",
+                        "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+                        "span_id": "1122334455667788",
+                        "error": None,
+                    }
+                )
+            if method == "DELETE" and path == "/api/v1/observability/otel":
+                return _FakeResp({"deleted": True})
+            raise AssertionError(f"Unhandled request {method} {path}")
+
+        with mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=_fake_open):
+            named = client.get_or_create_sandbox(
+                "pr-42-agent",
+                size="small",
+                auto_wake=True,
+                ttl_warning_secs=300,
+            )
+            self.assertIsInstance(named, NamedSandboxResult)
+            self.assertTrue(named.created)
+            self.assertEqual(named.sandbox.id, "sbx-named-py")
+            self.assertEqual(named.sandbox.external_id, "pr-42-agent")
+
+            looked_up = client.get_named_sandbox("pr-42-agent")
+            self.assertEqual(looked_up.id, "sbx-named-py")
+
+            client.create_sandbox(
+                external_id="pr-42-agent",
+                on_conflict="wake_or_return",
+                ttl_warning_secs=300,
+            )
+            self.assertEqual(recorded[-1]["body"]["external_id"], "pr-42-agent")
+            self.assertEqual(recorded[-1]["body"]["on_conflict"], "wake_or_return")
+            self.assertEqual(recorded[-1]["body"]["ttl_warning_secs"], 300)
+
+            upd = client.update_sandbox("sbx-named-py", ttl_warning_secs=180)
+            self.assertEqual(upd.ttl_warning_secs, 180)
+
+            client.exec("sbx-named-py", "echo hi")
+
+            cfg = client.set_otel_config(
+                enabled=True,
+                endpoint_url="https://otlp.example.com/v1/traces",
+                headers={"x-api-key": "secret"},
+                auth_secret_ref="OTEL_TOKEN",
+                include_events=["sandbox.lifecycle", "exec"],
+            )
+            self.assertIsInstance(cfg, OtelExporterConfig)
+            self.assertTrue(cfg.configured)
+            self.assertTrue(client.get_otel_config().enabled)
+            test_res = client.test_otel_config()
+            self.assertIsInstance(test_res, OtelTestResult)
+            self.assertTrue(test_res.delivered)
+            self.assertTrue(client.delete_otel_config()["deleted"])
+
+        for rec in recorded:
+            tp = rec["traceparent"]
+            self.assertIsNotNone(tp)
+            self.assertTrue(is_valid_traceparent(tp))
+            p = parse_traceparent(tp)
+            assert p is not None
+            self.assertEqual(p["trace_id"], "4bf92f3577b34da6a3ce929d0e0e4736")
+
+        put_span = next(s for s in spans if s["name"] == "ring0.PUT /sandboxes/named/pr-42-agent")
+        self.assertEqual(put_span["attributes"].get("ring0.sandbox_id"), "sbx-named-py")
+        self.assertEqual(put_span["parent_span_id"], "00f067aa0ba902b7")
+        exec_span = next(s for s in spans if s["name"] == "ring0.POST /sandboxes/sbx-named-py/commands")
+        self.assertEqual(exec_span["attributes"].get("ring0.sandbox_id"), "sbx-named-py")
+
+        # 3. Duck-typed OpenTelemetry tracer with start_span()
+        duck_spans: list[dict[str, Any]] = []
+
+        class _DuckSpan:
+            def __init__(self, name: str, attributes: dict[str, Any] | None = None) -> None:
+                self.rec = {"name": name, "attrs": dict(attributes or {}), "ended": False}
+                duck_spans.append(self.rec)
+
+            def set_attribute(self, key: str, value: Any) -> None:
+                self.rec["attrs"][key] = value
+
+            def end(self) -> None:
+                self.rec["ended"] = True
+
+        class _DuckTracer:
+            def start_span(self, name: str, attributes: dict[str, Any] | None = None) -> _DuckSpan:
+                return _DuckSpan(name, attributes)
+
+        duck_client = Ring0Client(
+            api_key="r0_test",
+            api_url="https://api.ring0.test",
+            tracer=_DuckTracer(),
+        )
+        with mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=_fake_open):
+            duck_client.exec("sbx-named-py", "true")
+        self.assertEqual(len(duck_spans), 1)
+        self.assertTrue(duck_spans[0]["ended"])
+        self.assertEqual(duck_spans[0]["attrs"]["ring0.sandbox_id"], "sbx-named-py")
+
+        # 4. Path traversal protection on named slugs
+        with self.assertRaises(Ring0Error) as ctx:
+            client.get_or_create_sandbox("../evil")
+        self.assertEqual(ctx.exception.code, "invalid_argument")
+        with self.assertRaises(Ring0Error) as ctx:
+            client.get_named_sandbox("../evil")
+        self.assertEqual(ctx.exception.code, "invalid_argument")
+
+
+
+
+    def test_sandbox_labels_and_post_delete_usage_attribution(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any, Any]] = []
+
+        def fake_request(method: str, path: str, *, body: Any = None, query: Any = None, **kwargs: Any) -> Any:
+            calls.append((method, path, body, query))
+            if method == "POST" and path == "/sandboxes":
+                return {
+                    "id": "sbx-py-1",
+                    "size": "default",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-py-1",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-py-1",
+                    "idle_hibernate_secs": 1800,
+                    "hard_ttl_secs": 86400,
+                    "labels": body.get("labels", {}),
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            if method == "PATCH" and path == "/sandboxes/sbx-py-1":
+                return {
+                    "id": "sbx-py-1",
+                    "size": "default",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-py-1",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-py-1",
+                    "idle_hibernate_secs": 1800,
+                    "hard_ttl_secs": 86400,
+                    "labels": body.get("labels", {}),
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                }
+            if method == "POST" and path == "/sandboxes/sbx-py-1/fork":
+                return {
+                    "id": "sbx-py-2",
+                    "size": "default",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 2,
+                    "node_id": "n-1",
+                    "ssh_command": "ring0 ssh sbx-py-2",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-py-2",
+                    "idle_hibernate_secs": 1800,
+                    "hard_ttl_secs": 86400,
+                    "labels": {"team": "ml", "env": "staging"},
+                    "last_state_change_unix": 0,
+                    "created_at": "2026-12-24T00:01:00Z",
+                }
+            if method == "GET" and path == "/sandboxes":
+                return []
+            if method == "GET" and path == "/billing/usage":
+                return {
+                    "org_id": "org_default",
+                    "from": "2026-11-24T00:00:00Z",
+                    "to": "2026-12-24T00:00:00Z",
+                    "from_unix": 1795400000,
+                    "to_unix": 1798000000,
+                    "group_by": "label:team",
+                    "retention_days": 90,
+                    "sandbox_count": 2,
+                    "active_sandbox_count": 1,
+                    "deleted_sandbox_count": 1,
+                    "total_running_secs": 900,
+                    "total_compute_cost_nanodollars": 18000000,
+                    "total_compute_cost_usd": 0.018,
+                    "total_llm_spend_microdollars": 750000,
+                    "total_llm_cost_usd": 0.75,
+                    "total_cost_usd": 0.768,
+                    "groups": [
+                        {
+                            "key": "ml",
+                            "sandbox_count": 2,
+                            "active_sandbox_count": 1,
+                            "deleted_sandbox_count": 1,
+                            "running_secs": 900,
+                            "compute_cost_nanodollars": 18000000,
+                            "compute_cost_usd": 0.018,
+                            "llm_spend_microdollars": 750000,
+                            "llm_cost_usd": 0.75,
+                            "total_cost_usd": 0.768,
+                        }
+                    ],
+                    "top_spenders": [],
+                    "available_label_keys": ["env", "team"],
+                }
+            if method == "GET" and path == "/billing/usage/sandboxes/sbx-py-1":
+                return {
+                    "sandbox_id": "sbx-py-1",
+                    "org_id": "org_default",
+                    "sandbox_name": "worker-1",
+                    "size": "default",
+                    "region": "us-east",
+                    "state": "destroyed",
+                    "deleted": True,
+                    "labels": {"team": "ml", "env": "prod"},
+                    "created_at": "2026-12-24T00:00:00Z",
+                    "destroyed_at": "2026-12-24T00:15:00Z",
+                    "updated_at": "2026-12-24T00:15:00Z",
+                    "running_secs": 900,
+                    "compute_cost_nanodollars": 18000000,
+                    "compute_cost_usd": 0.018,
+                    "llm_spend_microdollars": 750000,
+                    "llm_cost_usd": 0.75,
+                    "total_cost_usd": 0.768,
+                    "llm_input_tokens": 5000,
+                    "llm_output_tokens": 2000,
+                    "llm_cache_read_tokens": 500,
+                    "llm_requests": 6,
+                    "llm_spend_by_model_usd": {"claude-sonnet-4-5": 0.75},
+                    "retention_days": 90,
+                }
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            sbx = self.client.create_sandbox(labels={"team": "ml", "env": "dev"})
+            self.assertEqual(sbx.labels, {"team": "ml", "env": "dev"})
+            patched = self.client.update_sandbox("sbx-py-1", labels={"team": "ml", "env": "prod"})
+            self.assertEqual(patched.labels, {"team": "ml", "env": "prod"})
+            forked = self.client.fork_sandbox("sbx-py-1", labels={"env": "staging"})
+            self.assertEqual(forked.labels, {"team": "ml", "env": "staging"})
+            self.client.list_sandboxes(label=["team:ml", "env:prod"], label_key="team")
+            self.assertEqual(calls[3][3]["label"], ["team:ml", "env:prod"])
+            self.assertEqual(calls[3][3]["label_key"], "team")
+            usage = self.client.get_billing_usage(
+                from_at="2026-11-24T00:00:00Z",
+                to_at="2026-12-24T00:00:00Z",
+                group_by="label:team",
+                label="team:ml",
+                include_deleted=True,
+                limit=25,
+            )
+            self.assertEqual(usage.group_by, "label:team")
+            self.assertEqual(usage.deleted_sandbox_count, 1)
+            self.assertAlmostEqual(usage.total_cost_usd, 0.768)
+            detail = self.client.get_sandbox_usage("sbx-py-1")
+            self.assertTrue(detail.deleted)
+            self.assertEqual(detail.labels, {"team": "ml", "env": "prod"})
+            self.assertAlmostEqual(detail.llm_cost_usd, 0.75)
+
+    def test_sandbox_scoped_keys_self_and_attenuate(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            expect_empty: bool = False,
+            **kwargs: Any,
+        ) -> Any:
+            calls.append({"method": method, "path": path, "body": body, "query": query})
+            if method == "POST" and path == "/api-keys":
+                return {
+                    "id": "key-parent",
+                    "org_id": "org-1",
+                    "name": "session-parent",
+                    "key": "ring0_test_parent_dummy",
+                    "key_prefix": "ring0_test_parent",
+                    "plan": "pro",
+                    "scopes": ["sandboxes:read", "sandboxes:operate"],
+                    "sandbox_ids": ["sbx-a", "sbx-b"],
+                    "attenuation_depth": 0,
+                    "created_at": "2026-12-24T00:00:00Z",
+                    "expires_at": "2026-12-31T00:00:00Z",
+                    "expires_at_unix": 1798675200,
+                    "auto_scope_mode": "static",
+                }
+            if method == "GET" and path == "/api-keys/self":
+                return {
+                    "id": "key-parent",
+                    "org_id": "org-1",
+                    "name": "session-parent",
+                    "key_prefix": "ring0_test_parent",
+                    "scopes": ["sandboxes:read", "sandboxes:operate"],
+                    "sandbox_ids": ["sbx-a", "sbx-b"],
+                    "active": True,
+                    "created_at": "2026-12-24T00:00:00Z",
+                    "expires_at": "2026-12-31T00:00:00Z",
+                    "expires_at_unix": 1798675200,
+                    "parent_key_id": None,
+                    "attenuation_depth": 0,
+                    "auto_scope_status": "static",
+                    "auto_scope_mode": "static",
+                }
+            if method == "POST" and path == "/api-keys/attenuate":
+                return {
+                    "id": "key-child",
+                    "org_id": "org-1",
+                    "name": "ide-child",
+                    "key": "ring0_test_child_dummy",
+                    "key_prefix": "ring0_test_child",
+                    "plan": "pro",
+                    "scopes": ["sandboxes:read"],
+                    "sandbox_ids": ["sbx-a"],
+                    "parent_key_id": "key-parent",
+                    "attenuation_depth": 1,
+                    "created_at": "2026-12-24T00:00:00Z",
+                    "expires_at": "2026-12-24T00:15:00Z",
+                    "expires_at_unix": 1798071300,
+                    "auto_scope_mode": "static",
+                }
+            if method == "DELETE" and path.startswith("/api-keys/key-parent"):
+                return None
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            created = self.client.create_api_key(
+                name="session-parent",
+                scopes=["sandboxes:read", "sandboxes:operate"],
+                sandbox_ids=["sbx-a", "sbx-b"],
+                expires_in_days=7,
+            )
+            self.assertEqual(created.sandbox_ids, ["sbx-a", "sbx-b"])
+            self.assertEqual(calls[0]["body"]["sandbox_ids"], ["sbx-a", "sbx-b"])
+
+            self_key = self.client.get_self_api_key()
+            self.assertEqual(self_key.id, "key-parent")
+            self.assertEqual(self_key.auto_scope_status, "static")
+            self.assertEqual(self_key.sandbox_ids, ["sbx-a", "sbx-b"])
+
+            child = self.client.attenuate_api_key(
+                name="ide-child",
+                scopes=["sandboxes:read"],
+                sandbox_ids=["sbx-a"],
+                expires_in_secs=900,
+            )
+            self.assertEqual(child.parent_key_id, "key-parent")
+            self.assertEqual(child.attenuation_depth, 1)
+            self.assertEqual(child.sandbox_ids, ["sbx-a"])
+            self.assertEqual(
+                calls[2]["body"],
+                {
+                    "name": "ide-child",
+                    "scopes": ["sandboxes:read"],
+                    "sandbox_ids": ["sbx-a"],
+                    "expires_in_secs": 900,
+                },
+            )
+
+            self.client.revoke_api_key("key-parent", cascade=False)
+            self.assertEqual(calls[3]["path"], "/api-keys/key-parent")
+            self.assertEqual(calls[3]["query"], {"cascade": "false"})
+    def test_byo_upstream_proxy_and_oidc_workload_identity_wif(self) -> None:
+        from unittest.mock import patch
+        from ring0_sdk import NetworkPolicy, UpstreamProxyConfig
+
+        calls: list[dict[str, Any]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append({"method": method, "path": path, "kwargs": kwargs})
+            if method == "POST" and path == "/sandboxes/sbx-1/network-policy/test-upstream":
+                return {
+                    "ok": True,
+                    "scheme": "socks5s",
+                    "host": "egress.corp.example",
+                    "port": 1080,
+                    "resolved_ip": "203.0.113.10",
+                    "latency_ms": 11,
+                    "tls_verified": True,
+                    "auth_tested": True,
+                }
+            if method == "POST" and path == "/sandboxes/sbx-1/oidc-token":
+                return {
+                    "token": "eyJ.mock.es256",
+                    "issuer": "https://api.ring0.run",
+                    "subject": "org:org-1:sandbox:agent-1",
+                    "audience": "sts.amazonaws.com",
+                    "kid": "es256-01",
+                    "alg": "ES256",
+                    "execution_id": "exec-1",
+                    "expires_at_unix": 1900000000,
+                    "jwks_uri": "https://api.ring0.run/.well-known/jwks.json",
+                }
+            if method == "GET" and path == "/.well-known/jwks.json":
+                return {
+                    "keys": [
+                        {
+                            "kty": "EC",
+                            "use": "sig",
+                            "alg": "ES256",
+                            "kid": "es256-01",
+                            "crv": "P-256",
+                            "x": "x",
+                            "y": "y",
+                        }
+                    ]
+                }
+            if method == "GET" and path == "/auth/oidc-trust-bindings":
+                return []
+            if method == "POST" and path == "/auth/oidc-trust-bindings":
+                return {
+                    "id": "oidc_01",
+                    "org_id": "org-1",
+                    "name": "gha-deploy",
+                    "issuer": "https://token.actions.githubusercontent.com",
+                    "audience": "https://api.ring0.run",
+                    "subject_pattern": "repo:acme/*:ref:refs/heads/main",
+                    "claim_match": {"repository_owner": "acme"},
+                    "granted_scopes": ["sandboxes:read", "sandboxes:exec"],
+                    "max_ttl_secs": 900,
+                    "enabled": True,
+                    "created_at_unix": 1700000000,
+                }
+            if method == "DELETE" and path == "/auth/oidc-trust-bindings/oidc_01":
+                return None
+            if method == "POST" and path == "/auth/oidc/exchange":
+                return {
+                    "access_token": "r0_wif_shortlived",
+                    "token_type": "Bearer",
+                    "expires_in": 600,
+                    "expires_at_unix": 1900000600,
+                    "org_id": "org-1",
+                    "binding_id": "oidc_01",
+                    "binding_name": "gha-deploy",
+                    "issuer": "https://token.actions.githubusercontent.com",
+                    "subject": "repo:acme/app:ref:refs/heads/main",
+                    "scopes": ["sandboxes:read", "sandboxes:exec"],
+                }
+            raise AssertionError(f"unexpected call {method} {path}")
+
+        policy = NetworkPolicy(
+            outbound="allow",
+            allow_domains=["api.openai.com"],
+            upstream_proxy=UpstreamProxyConfig(
+                url="socks5s://egress.corp.example:1080",
+                username="corp-agent",
+                auth_secret_ref="secret:CORP_PROXY_PASS",
+                bypass_domains=["internal.corp"],
+                attach_sandbox_id_header=True,
+            ),
+        )
+        roundtrip = NetworkPolicy.from_dict(policy.to_dict())
+        self.assertIsNotNone(roundtrip.upstream_proxy)
+        assert isinstance(roundtrip.upstream_proxy, UpstreamProxyConfig)
+        self.assertEqual(roundtrip.upstream_proxy.url, "socks5s://egress.corp.example:1080")
+        self.assertTrue(roundtrip.upstream_proxy.attach_sandbox_id_header)
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            probe = self.client.test_upstream_proxy(
+                "sbx-1",
+                upstream_proxy=policy.upstream_proxy,
+                timeout_secs=5,
+            )
+            self.assertTrue(probe.ok)
+            self.assertEqual(probe.scheme, "socks5s")
+
+            minted = self.client.mint_sandbox_oidc_token(
+                "sbx-1", audience="sts.amazonaws.com", ttl_secs=300
+            )
+            self.assertEqual(minted.alg, "ES256")
+
+            jwks = self.client.get_oidc_jwks()
+            self.assertEqual(len(jwks.keys), 1)
+            self.assertEqual(jwks.keys[0].kid, "es256-01")
+
+            self.assertEqual(self.client.list_oidc_trust_bindings(), [])
+            binding = self.client.create_oidc_trust_binding(
+                name="gha-deploy",
+                issuer="https://token.actions.githubusercontent.com",
+                audience="https://api.ring0.run",
+                subject_pattern="repo:acme/*:ref:refs/heads/main",
+                claim_match={"repository_owner": "acme"},
+                granted_scopes=["sandboxes:read", "sandboxes:exec"],
+                max_ttl_secs=900,
+            )
+            self.assertEqual(binding.id, "oidc_01")
+
+            exchanged = self.client.exchange_oidc_token(
+                binding_id="oidc_01", token="eyJ.upstream.jwt", ttl_secs=600
+            )
+            self.assertEqual(exchanged.access_token, "r0_wif_shortlived")
+            self.client.delete_oidc_trust_binding("oidc_01")
+
+        self.assertEqual(calls[2]["kwargs"].get("auth"), False)
+        self.assertEqual(calls[5]["kwargs"].get("auth"), False)
+
+    def test_preview_ports_crud(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[dict[str, Any]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+            calls.append({"method": method, "path": path, "body": kwargs.get("body")})
+            if method == "GET" and path == "/sandboxes/sbx-pp/preview-ports":
+                return {
+                    "sandbox_id": "sbx-pp",
+                    "preview_ports": [
+                        {
+                            "port": 3000,
+                            "auth_mode": "password",
+                            "has_password": True,
+                            "has_key": False,
+                            "preview_url": "https://sbx-pp-3000.on.ring0.run",
+                            "updated_at_unix": 1750000000,
+                        }
+                    ],
+                }
+            if method == "PUT" and path == "/sandboxes/sbx-pp/preview-ports":
+                return {
+                    "sandbox_id": "sbx-pp",
+                    "preview_ports": [
+                        {
+                            "port": 3000,
+                            "auth_mode": "key",
+                            "has_password": False,
+                            "has_key": True,
+                            "key_prefix": "r0pk_deadbeef...",
+                            "preview_url": "https://sbx-pp-3000.on.ring0.run",
+                            "updated_at_unix": 1750000001,
+                        }
+                    ],
+                    "created_keys": [
+                        {
+                            "port": 3000,
+                            "key": "r0pk_deadbeef0123456789abcdef01234567",
+                            "key_prefix": "r0pk_deadbeef...",
+                        }
+                    ],
+                }
+            if method == "DELETE" and path == "/sandboxes/sbx-pp/preview-ports/3000":
+                return {
+                    "sandbox_id": "sbx-pp",
+                    "deleted_port": 3000,
+                    "preview_ports": [],
+                }
+            raise AssertionError(f"unexpected request {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            listed = self.client.list_preview_ports("sbx-pp")
+            self.assertEqual(listed.sandbox_id, "sbx-pp")
+            self.assertEqual(len(listed.preview_ports), 1)
+            self.assertEqual(listed.preview_ports[0].auth_mode, "password")
+
+            updated = self.client.set_preview_ports(
+                "sbx-pp",
+                [{"port": 3000, "auth_mode": "key"}],
+            )
+            self.assertEqual(len(updated.preview_ports), 1)
+            self.assertEqual(updated.preview_ports[0].auth_mode, "key")
+            self.assertEqual(len(updated.created_keys), 1)
+            self.assertTrue(updated.created_keys[0].key.startswith("r0pk_"))
+
+            deleted = self.client.delete_preview_port("sbx-pp", 3000)
+            self.assertEqual(deleted.deleted_port, 3000)
+            self.assertEqual(deleted.preview_ports, [])
+
+        self.assertEqual(
+            [(c["method"], c["path"]) for c in calls],
+            [
+                ("GET", "/sandboxes/sbx-pp/preview-ports"),
+                ("PUT", "/sandboxes/sbx-pp/preview-ports"),
+                ("DELETE", "/sandboxes/sbx-pp/preview-ports/3000"),
+            ],
+        )
+
+    def test_exchange_oidc_token_requires_binding_id_and_named_sandbox_forwards_safety_fields(self) -> None:
+        from unittest.mock import patch
+
+        with self.assertRaises(TypeError):
+            self.client.exchange_oidc_token(token="eyJ.upstream.jwt")  # type: ignore[call-arg]
+
+        with self.assertRaises(Ring0Error) as ctx:
+            self.client.exchange_oidc_token(binding_id="   ", token="eyJ.upstream.jwt")
+        self.assertEqual(ctx.exception.code, "invalid_argument")
+
+        captured: dict[str, Any] = {}
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+            captured["method"] = method
+            captured["path"] = path
+            captured["body"] = kwargs.get("body")
+            return {
+                "sandbox": {
+                    "id": "sbx-named-py",
+                    "name": "named-py",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "node-1",
+                    "guest_ip": "10.0.0.9",
+                    "ssh_command": "ring0 ssh sbx-named-py",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-named-py",
+                    "idle_hibernate_secs": 300,
+                    "hard_ttl_secs": 3600,
+                    "last_state_change_unix": 1700000000,
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                "created": True,
+                "woken": False,
+                "wake_ms": 0,
+            }
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            self.client.get_or_create_sandbox(
+                "named-py",
+                secrets=["OPENAI_API_KEY"],
+                max_compute_cost_usd=5.0,
+                compute_cost_action="hibernate",
+                ephemeral=True,
+                pre_hibernate_grace_secs=20,
+                pre_delete_grace_secs=40,
+                labels={"team": "ml"},
+            )
+        self.assertEqual(captured["body"]["secrets"], ["OPENAI_API_KEY"])
+        self.assertEqual(captured["body"]["max_compute_cost_usd"], 5.0)
+        self.assertEqual(captured["body"]["compute_cost_action"], "hibernate")
+        self.assertEqual(captured["body"]["ephemeral"], True)
+        self.assertEqual(captured["body"]["pre_hibernate_grace_secs"], 20)
+        self.assertEqual(captured["body"]["pre_delete_grace_secs"], 40)
+        self.assertEqual(captured["body"]["labels"], {"team": "ml"})
 
 
 if __name__ == "__main__":
