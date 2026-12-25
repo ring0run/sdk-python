@@ -19,7 +19,9 @@ import uuid
 from typing import Any, Callable, Literal, Mapping, Sequence, overload
 
 from .models import (
+    ApiKeyRotatedView,
     ApiKeySelfView,
+    ApiKeyUsageView,
     ApiKeyView,
     AuditLogRecord,
     AuthorityFactExtractor,
@@ -818,6 +820,7 @@ class Ring0Client:
         external_id: str | None = None,
         on_conflict: str | None = None,
         ttl_warning_secs: int | None = None,
+        sleep_ttl_secs: int | None = None,
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
@@ -893,6 +896,8 @@ class Ring0Client:
             payload["on_conflict"] = on_conflict
         if ttl_warning_secs is not None:
             payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if sleep_ttl_secs is not None:
+            payload["sleep_ttl_secs"] = int(sleep_ttl_secs)
         if labels is not None:
             payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         effective_key = idempotency_key or str(uuid.uuid4())
@@ -919,6 +924,7 @@ class Ring0Client:
         pre_hibernate_grace_secs: int | None = None,
         pre_delete_grace_secs: int | None = None,
         ttl_warning_secs: int | None = None,
+        sleep_ttl_secs: int | None = None,
         env_vars: Mapping[str, str] | None = None,
         secrets: Sequence[str | SandboxSecretAttachSpec | Mapping[str, Any]] | None = None,
         secret_files: list[Mapping[str, Any]] | None = None,
@@ -965,6 +971,8 @@ class Ring0Client:
             payload["pre_delete_grace_secs"] = int(pre_delete_grace_secs)
         if ttl_warning_secs is not None:
             payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if sleep_ttl_secs is not None:
+            payload["sleep_ttl_secs"] = int(sleep_ttl_secs)
         if env_vars is not None:
             payload["env_vars"] = dict(env_vars)
         if secrets is not None:
@@ -1074,6 +1082,7 @@ class Ring0Client:
         pre_hibernate_grace_secs: int | None = None,
         pre_delete_grace_secs: int | None = None,
         ttl_warning_secs: int | None = None,
+        sleep_ttl_secs: int | None = None,
         labels: Mapping[str, str] | None = None,
     ) -> Sandbox:
         """PATCH /api/v1/sandboxes/{id}."""
@@ -1098,6 +1107,8 @@ class Ring0Client:
             payload["pre_delete_grace_secs"] = int(pre_delete_grace_secs)
         if ttl_warning_secs is not None:
             payload["ttl_warning_secs"] = int(ttl_warning_secs)
+        if sleep_ttl_secs is not None:
+            payload["sleep_ttl_secs"] = int(sleep_ttl_secs)
         if labels is not None:
             payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         data = self._request("PATCH", f"/sandboxes/{_quote(sandbox_id)}", body=payload)
@@ -1123,10 +1134,16 @@ class Ring0Client:
         *,
         archive: bool | None = None,
         upload_to_r2: bool | None = None,
+        sleep_ttl_secs: int | None = None,
     ) -> HibernateResult:
         """POST /api/v1/sandboxes/{id}/hibernate."""
+        payload: dict[str, Any] = {}
         offload = archive if archive is not None else upload_to_r2
-        body = {"upload_to_r2": offload} if offload is not None else None
+        if offload is not None:
+            payload["upload_to_r2"] = offload
+        if sleep_ttl_secs is not None:
+            payload["sleep_ttl_secs"] = int(sleep_ttl_secs)
+        body = payload if payload else None
         data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/hibernate", body=body)
         return HibernateResult.from_dict(data)
 
@@ -1209,6 +1226,7 @@ class Ring0Client:
         network_policy: NetworkPolicy | Mapping[str, Any] | None = None,
         from_checkpoint_id: str | None = None,
         ephemeral: bool | None = None,
+        sleep_ttl_secs: int | None = None,
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
     ) -> Sandbox:
@@ -1225,6 +1243,8 @@ class Ring0Client:
             payload["from_checkpoint_id"] = from_checkpoint_id
         if ephemeral is not None:
             payload["ephemeral"] = bool(ephemeral)
+        if sleep_ttl_secs is not None:
+            payload["sleep_ttl_secs"] = int(sleep_ttl_secs)
         if labels is not None:
             payload["labels"] = {str(k): str(v) for k, v in labels.items()}
         body = payload if payload else None
@@ -2323,6 +2343,43 @@ class Ring0Client:
             payload["remove_scopes"] = list(remove_scopes)
         data = self._request("PATCH", f"/api-keys/{_quote(key_id)}/scopes", body=payload)
         return ApiKeyView.from_dict(data)
+
+    def update_api_key(
+        self,
+        key_id: str,
+        *,
+        enabled: bool | None = None,
+        name: str | None = None,
+    ) -> ApiKeyView:
+        """PATCH /api/v1/api-keys/{id}."""
+        payload: dict[str, Any] = {}
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if name is not None:
+            payload["name"] = name
+        data = self._request("PATCH", f"/api-keys/{_quote(key_id)}", body=payload)
+        return ApiKeyView.from_dict(data)
+
+    def rotate_api_key(
+        self,
+        key_id: str,
+        *,
+        grace_period_secs: int | None = None,
+        expires_in_days: int | None = None,
+    ) -> ApiKeyRotatedView:
+        """POST /api/v1/api-keys/{id}/rotate."""
+        payload: dict[str, Any] = {}
+        if grace_period_secs is not None:
+            payload["grace_period_secs"] = int(grace_period_secs)
+        if expires_in_days is not None:
+            payload["expires_in_days"] = int(expires_in_days)
+        data = self._request("POST", f"/api-keys/{_quote(key_id)}/rotate", body=payload)
+        return ApiKeyRotatedView.from_dict(data)
+
+    def get_api_key_usage(self, key_id: str) -> ApiKeyUsageView:
+        """GET /api/v1/api-keys/{id}/usage."""
+        data = self._request("GET", f"/api-keys/{_quote(key_id)}/usage")
+        return ApiKeyUsageView.from_dict(data)
 
     def revoke_api_key(self, key_id: str, *, cascade: bool | None = None) -> None:
         """DELETE /api/v1/api-keys/{id} (204 No Content)."""

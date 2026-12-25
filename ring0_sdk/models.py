@@ -1269,6 +1269,8 @@ class Sandbox:
     ephemeral: bool = False
     external_id: str | None = None
     ttl_warning_secs: int | None = None
+    sleep_ttl_secs: int | None = None
+    sleep_expires_at_unix: int | None = None
     labels: dict[str, str] = field(default_factory=dict)
     preview_ports: list[PreviewPortView] = field(default_factory=list)
 
@@ -1326,6 +1328,16 @@ class Sandbox:
             ttl_warning_secs=(
                 int(data["ttl_warning_secs"])
                 if data.get("ttl_warning_secs") is not None
+                else None
+            ),
+            sleep_ttl_secs=(
+                int(data["sleep_ttl_secs"])
+                if data.get("sleep_ttl_secs") is not None
+                else None
+            ),
+            sleep_expires_at_unix=(
+                int(data["sleep_expires_at_unix"])
+                if data.get("sleep_expires_at_unix") is not None
                 else None
             ),
             labels=labels,
@@ -3144,6 +3156,13 @@ class ApiKeyView:
     expires_at: str | None = None
     expires_at_unix: int | None = None
     revoked_at: str | None = None
+    disabled_at: str | None = None
+    rotated_at: str | None = None
+    previous_key_prefix: str | None = None
+    previous_key_expires_at: str | None = None
+    request_count: int = 0
+    previous_key_request_count: int = 0
+    previous_key_last_used_at: str | None = None
     last_used_at: str | None = None
     auto_scope_mode: str | None = None
     auto_scope_window_days: int | None = None
@@ -3177,6 +3196,13 @@ class ApiKeyView:
             expires_at=data.get("expires_at"),
             expires_at_unix=int(raw_exp_unix) if raw_exp_unix is not None else None,
             revoked_at=data.get("revoked_at"),
+            disabled_at=data.get("disabled_at"),
+            rotated_at=data.get("rotated_at"),
+            previous_key_prefix=data.get("previous_key_prefix"),
+            previous_key_expires_at=data.get("previous_key_expires_at"),
+            request_count=int(data.get("request_count") or 0),
+            previous_key_request_count=int(data.get("previous_key_request_count") or 0),
+            previous_key_last_used_at=data.get("previous_key_last_used_at"),
             last_used_at=data.get("last_used_at"),
             auto_scope_mode=data.get("auto_scope_mode"),
             auto_scope_window_days=int(raw_days) if raw_days is not None else None,
@@ -3187,6 +3213,99 @@ class ApiKeyView:
             auto_scope_initial_scopes=list(data.get("auto_scope_initial_scopes") or []),
             last_denied_scope=data.get("last_denied_scope"),
             last_denied_at=data.get("last_denied_at"),
+        )
+
+
+@dataclass(slots=True)
+class ApiKeyRotatedView:
+    id: str
+    org_id: str
+    name: str
+    key: str
+    key_prefix: str
+    grace_period_secs: int = 0
+    rotated_at: str = ""
+    previous_key_prefix: str | None = None
+    previous_key_expires_at: str | None = None
+    scopes: list[str] = field(default_factory=list)
+    sandbox_ids: list[str] | None = None
+    active: bool = True
+    expires_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ApiKeyRotatedView:
+        raw_sandbox_ids = data.get("sandbox_ids")
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            name=str(data.get("name", "")),
+            key=str(data.get("key", "")),
+            key_prefix=str(data.get("key_prefix", "")),
+            grace_period_secs=int(data.get("grace_period_secs") or 0),
+            rotated_at=str(data.get("rotated_at") or ""),
+            previous_key_prefix=data.get("previous_key_prefix"),
+            previous_key_expires_at=data.get("previous_key_expires_at"),
+            scopes=list(data.get("scopes") or []),
+            sandbox_ids=list(raw_sandbox_ids) if raw_sandbox_ids is not None else None,
+            active=bool(data.get("active", True)),
+            expires_at=data.get("expires_at"),
+        )
+
+
+@dataclass(slots=True)
+class ApiKeyUsageView:
+    id: str
+    org_id: str
+    name: str
+    key_prefix: str
+    active: bool = True
+    created_at: str = ""
+    expires_at: str | None = None
+    revoked_at: str | None = None
+    disabled_at: str | None = None
+    rotated_at: str | None = None
+    previous_key_prefix: str | None = None
+    previous_key_expires_at: str | None = None
+    request_count: int = 0
+    previous_key_request_count: int = 0
+    last_used_at: str | None = None
+    previous_key_last_used_at: str | None = None
+    observed_scopes: list[str] = field(default_factory=list)
+    last_denied_scope: str | None = None
+    last_denied_at: str | None = None
+    recent_audit_events_count: int = 0
+    recent_actions: dict[str, int] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ApiKeyUsageView:
+        raw_actions = data.get("recent_actions")
+        actions = (
+            {str(k): int(v) for k, v in raw_actions.items()}
+            if isinstance(raw_actions, Mapping)
+            else {}
+        )
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            name=str(data.get("name", "")),
+            key_prefix=str(data.get("key_prefix", "")),
+            active=bool(data.get("active", True)),
+            created_at=str(data.get("created_at") or ""),
+            expires_at=data.get("expires_at"),
+            revoked_at=data.get("revoked_at"),
+            disabled_at=data.get("disabled_at"),
+            rotated_at=data.get("rotated_at"),
+            previous_key_prefix=data.get("previous_key_prefix"),
+            previous_key_expires_at=data.get("previous_key_expires_at"),
+            request_count=int(data.get("request_count") or 0),
+            previous_key_request_count=int(data.get("previous_key_request_count") or 0),
+            last_used_at=data.get("last_used_at"),
+            previous_key_last_used_at=data.get("previous_key_last_used_at"),
+            observed_scopes=list(data.get("observed_scopes") or []),
+            last_denied_scope=data.get("last_denied_scope"),
+            last_denied_at=data.get("last_denied_at"),
+            recent_audit_events_count=int(data.get("recent_audit_events_count") or 0),
+            recent_actions=actions,
         )
 
 

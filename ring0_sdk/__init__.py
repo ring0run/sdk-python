@@ -11,7 +11,9 @@ from .client import (
     parse_traceparent,
 )
 from .models import (
+    ApiKeyRotatedView,
     ApiKeySelfView,
+    ApiKeyUsageView,
     ApiKeyView,
     ApprovalRule,
     AuditLogRecord,
@@ -205,7 +207,9 @@ from .models import (
 )
 
 __all__ = [
+    "ApiKeyRotatedView",
     "ApiKeySelfView",
+    "ApiKeyUsageView",
     "ApiKeyView",
     "ApprovalRule",
     "AuditLogRecord",

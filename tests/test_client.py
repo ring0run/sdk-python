@@ -2380,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                212,
-                f"expected 212 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                215,
+                f"expected 215 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -5718,6 +5718,104 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(captured["body"]["pre_hibernate_grace_secs"], 20)
         self.assertEqual(captured["body"]["pre_delete_grace_secs"], 40)
         self.assertEqual(captured["body"]["labels"], {"team": "ml"})
+
+    def test_sleep_ttl_and_api_key_rotation_disable_and_usage(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_request(method: str, path: str, *, body: Any = None, **kwargs: Any) -> Any:
+            calls.append((method, path, body))
+            if path == "/sandboxes" and method == "POST":
+                return {
+                    "id": "sbx-sleep-py",
+                    "size": "micro",
+                    "region": "us-east",
+                    "state": "running",
+                    "sleep_ttl_secs": 7200,
+                }
+            if path == "/sandboxes/sbx-sleep-py/hibernate":
+                return {
+                    "sandbox": {
+                        "id": "sbx-sleep-py",
+                        "size": "micro",
+                        "region": "us-east",
+                        "state": "hibernated",
+                        "sleep_ttl_secs": 3600,
+                        "sleep_expires_at_unix": 1700003600,
+                    },
+                    "snapshot_id": "snap-1",
+                    "snapshot_ms": 100,
+                    "local_nvme_mib": 10,
+                    "r2_zstd_mib": 0,
+                }
+            if path == "/api-keys/k-1/rotate":
+                return {
+                    "id": "k-1",
+                    "org_id": "org-1",
+                    "name": "ci",
+                    "key": "r0_live_new",
+                    "key_prefix": "r0_live_new",
+                    "previous_key_prefix": "r0_live_old",
+                    "previous_key_expires_at": "2026-01-02T00:00:00Z",
+                    "grace_period_secs": 3600,
+                    "rotated_at": "2026-01-01T00:00:00Z",
+                    "scopes": ["sandboxes:read"],
+                    "active": True,
+                }
+            if path == "/api-keys/k-1" and method == "PATCH":
+                return {
+                    "id": "k-1",
+                    "org_id": "org-1",
+                    "name": "paused",
+                    "key_prefix": "r0_live_new",
+                    "active": False,
+                    "disabled_at": "2026-01-01T00:05:00Z",
+                }
+            if path == "/api-keys/k-1/usage":
+                return {
+                    "id": "k-1",
+                    "org_id": "org-1",
+                    "name": "paused",
+                    "key_prefix": "r0_live_new",
+                    "active": False,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "request_count": 14,
+                    "previous_key_request_count": 3,
+                    "observed_scopes": ["sandboxes:read"],
+                    "recent_audit_events_count": 2,
+                    "recent_actions": {"api_key.rotated": 1},
+                }
+            return {"id": "sbx-sleep-py", "size": "micro", "region": "us-east", "state": "running"}
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            sbx = self.client.create_sandbox(size="micro", sleep_ttl_secs=7200)
+            self.assertEqual(sbx.sleep_ttl_secs, 7200)
+            self.client.update_sandbox("sbx-sleep-py", sleep_ttl_secs=0)
+            hib = self.client.hibernate_sandbox("sbx-sleep-py", sleep_ttl_secs=3600)
+            self.assertEqual(hib.sandbox.sleep_expires_at_unix, 1700003600)
+            self.client.fork_sandbox("sbx-sleep-py", sleep_ttl_secs=1800)
+
+            rot = self.client.rotate_api_key("k-1", grace_period_secs=3600, expires_in_days=90)
+            self.assertEqual(rot.key, "r0_live_new")
+            self.assertEqual(rot.previous_key_prefix, "r0_live_old")
+            self.assertEqual(rot.grace_period_secs, 3600)
+
+            upd = self.client.update_api_key("k-1", enabled=False, name="paused")
+            self.assertFalse(upd.active)
+            self.assertEqual(upd.disabled_at, "2026-01-01T00:05:00Z")
+
+            usage = self.client.get_api_key_usage("k-1")
+            self.assertEqual(usage.request_count, 14)
+            self.assertEqual(usage.previous_key_request_count, 3)
+            self.assertEqual(usage.recent_actions["api_key.rotated"], 1)
+
+        self.assertEqual(calls[0][2]["sleep_ttl_secs"], 7200)
+        self.assertEqual(calls[1][2]["sleep_ttl_secs"], 0)
+        self.assertEqual(calls[2][2]["sleep_ttl_secs"], 3600)
+        self.assertEqual(calls[3][2]["sleep_ttl_secs"], 1800)
+        self.assertEqual(calls[4][2]["grace_period_secs"], 3600)
+        self.assertEqual(calls[5][2]["enabled"], False)
 
 
 if __name__ == "__main__":
