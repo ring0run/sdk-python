@@ -5817,6 +5817,26 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(calls[4][2]["grace_period_secs"], 3600)
         self.assertEqual(calls[5][2]["enabled"], False)
 
+    def test_delete_snapshot_encodes_slash_delimited_ids_and_rejects_traversal(self) -> None:
+        from unittest.mock import patch
+
+        recorded_paths: list[str] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            recorded_paths.append(f"{method} {path}")
+            return None
+
+        full_id = "ring0/user-snapshots/sbx-6aef061462-29230465@capy-snap-v1"
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            self.client.delete_snapshot(full_id)
+        self.assertEqual(
+            recorded_paths[0],
+            "DELETE /snapshots/ring0%2Fuser-snapshots%2Fsbx-6aef061462-29230465%40capy-snap-v1",
+        )
+        for bad in ("ring0/../etc/passwd", "/leading/slash", "ring0//double", "snap?foo=1"):
+            with self.assertRaises(Ring0Error):
+                self.client.delete_snapshot(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

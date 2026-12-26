@@ -341,6 +341,41 @@ def _quote(segment: str, name: str = "path segment") -> str:
     return urllib.parse.quote(_validate_path_segment(segment, name), safe="")
 
 
+def _validate_snapshot_id(snapshot_id: str, name: str = "snapshot_id") -> str:
+    """Validate a snapshot ID (allowing slash-delimited dataset paths, blocking traversal/injection)."""
+    if not isinstance(snapshot_id, str):
+        raise Ring0Error(f"Invalid {name}: expected string", code="invalid_argument")
+    if not snapshot_id or snapshot_id.strip() != snapshot_id:
+        raise Ring0Error(
+            f"Invalid {name}: must not be empty or have surrounding whitespace",
+            code="invalid_argument",
+        )
+    if (
+        snapshot_id.startswith("/")
+        or snapshot_id.endswith("/")
+        or "\\" in snapshot_id
+        or "?" in snapshot_id
+        or "#" in snapshot_id
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in snapshot_id)
+        or _ENCODED_TRAVERSAL_RE.search(snapshot_id)
+    ):
+        raise Ring0Error(
+            f"Invalid {name}: contains disallowed separator, whitespace, control, or encoded traversal characters",
+            code="invalid_argument",
+        )
+    for part in snapshot_id.split("/"):
+        if not part or part in (".", ".."):
+            raise Ring0Error(
+                f"Invalid {name}: path traversal or empty segments are not allowed",
+                code="invalid_argument",
+            )
+    return snapshot_id
+
+
+def _quote_snapshot_id(snapshot_id: str, name: str = "snapshot_id") -> str:
+    return urllib.parse.quote(_validate_snapshot_id(snapshot_id, name), safe="")
+
+
 def _policy_to_dict(policy: NetworkPolicy | Mapping[str, Any] | None) -> dict[str, Any] | None:
     if policy is None:
         return None
@@ -2029,7 +2064,7 @@ class Ring0Client:
 
     def delete_snapshot(self, snapshot_id: str) -> None:
         """DELETE /api/v1/snapshots/{snapshot_id} (204 No Content)."""
-        self._request("DELETE", f"/snapshots/{_quote(snapshot_id)}", expect_empty=True)
+        self._request("DELETE", f"/snapshots/{_quote_snapshot_id(snapshot_id)}", expect_empty=True)
 
     def create_schedule(
         self,
