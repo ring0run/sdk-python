@@ -2380,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                216,
-                f"expected 216 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                219,
+                f"expected 219 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -6151,6 +6151,97 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(calls[2][2]["onboarding_scope"], "org_runner_group")
         self.assertEqual(calls[2][2]["allowed_github_actors"], ["alice", "bob"])
         self.assertEqual(calls[3][2]["allowed_github_actors"], ["alice"])
+
+    def test_native_ssh_endpoint_and_vlan_service_grants_crud(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append((method, path, kwargs.get("body")))
+            if method == "GET" and path == "/sandboxes/sbx-ssh1":
+                return {
+                    "id": "sbx-ssh1",
+                    "size": "small",
+                    "region": "us-east",
+                    "state": "running",
+                    "nested_kvm": False,
+                    "generation": 1,
+                    "node_id": "node-1",
+                    "ssh_command": "ring0 ssh sbx-ssh1",
+                    "ssh_endpoint": "ssh sbx-ssh1@ssh.ring0.run",
+                    "preview_base_url": "https://on.ring0.run/s/sbx-ssh1",
+                    "idle_hibernate_secs": 0,
+                    "hard_ttl_secs": 86400,
+                    "last_state_change_unix": 1700000000,
+                    "created_at": "2026-01-01T00:00:00Z",
+                }
+            if method == "POST" and path == "/vlans/staging/grants":
+                b = kwargs.get("body") or {}
+                return {
+                    "grant": {
+                        "id": "vgr-py-1",
+                        "org_id": "org-1",
+                        "vlan_id": "vlan-staging",
+                        "source_sandbox_id": b.get("source_sandbox_id"),
+                        "target_sandbox_id": b["target_sandbox_id"],
+                        "target_vlan_ip": "10.200.1.11",
+                        "target_port": b["target_port"],
+                        "protocol": b.get("protocol", "tcp"),
+                        "wake_on_connect": b.get("wake_on_connect", True),
+                        "label": b.get("label"),
+                        "created_at": "2026-01-01T00:00:00Z",
+                    },
+                    "synced": True,
+                }
+            if method == "GET" and path == "/vlans/staging/grants":
+                return {
+                    "vlan_id": "vlan-staging",
+                    "grants": [
+                        {
+                            "id": "vgr-py-1",
+                            "org_id": "org-1",
+                            "vlan_id": "vlan-staging",
+                            "source_sandbox_id": "sbx-api",
+                            "target_sandbox_id": "sbx-db",
+                            "target_vlan_ip": "10.200.1.11",
+                            "target_port": 5432,
+                            "protocol": "tcp",
+                            "wake_on_connect": True,
+                            "label": "pg",
+                            "created_at": "2026-01-01T00:00:00Z",
+                        }
+                    ],
+                }
+            if method == "DELETE" and path == "/vlans/staging/grants/vgr-py-1":
+                return {"deleted": True, "grant_id": "vgr-py-1", "vlan_id": "vlan-staging", "synced": True}
+            raise AssertionError(f"unexpected call {method} {path}")
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            sbx = self.client.get_sandbox("sbx-ssh1")
+            self.assertEqual(sbx.ssh_endpoint, "ssh sbx-ssh1@ssh.ring0.run")
+
+            created = self.client.create_vlan_grant(
+                "staging",
+                target_sandbox_id="sbx-db",
+                target_port=5432,
+                source_sandbox_id="sbx-api",
+                wake_on_connect=True,
+                label="pg",
+            )
+            self.assertEqual(created.id, "vgr-py-1")
+            self.assertEqual(created.target_port, 5432)
+            self.assertTrue(created.wake_on_connect)
+
+            listed = self.client.list_vlan_grants("staging")
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0].target_vlan_ip, "10.200.1.11")
+
+            deleted = self.client.delete_vlan_grant("staging", "vgr-py-1")
+            self.assertTrue(deleted["deleted"])
+            self.assertEqual(deleted["grant_id"], "vgr-py-1")
+
+        self.assertEqual(len(calls), 4)
 
 
 if __name__ == "__main__":

@@ -1251,6 +1251,7 @@ class Sandbox:
     created_at: str
     name: str | None = None
     guest_ip: str | None = None
+    ssh_endpoint: str | None = None
     ttl_action: str = "stop"
     pre_hibernate_grace_secs: int = 0
     pre_delete_grace_secs: int = 0
@@ -1303,6 +1304,9 @@ class Sandbox:
             node_id=str(data.get("node_id", "")),
             guest_ip=data.get("guest_ip"),
             ssh_command=str(data.get("ssh_command", "")),
+            ssh_endpoint=(
+                str(data["ssh_endpoint"]) if data.get("ssh_endpoint") is not None else None
+            ),
             preview_base_url=str(data.get("preview_base_url", "")),
             idle_hibernate_secs=int(data.get("idle_hibernate_secs", 0)),
             hard_ttl_secs=int(data.get("hard_ttl_secs", 86400)),
@@ -3525,6 +3529,45 @@ class DisconnectVlanTailscaleResult:
             vlan_slug=str(data.get("vlan_slug") or ""),
             status=VlanTailscaleStatus.from_dict(raw_st) if isinstance(raw_st, Mapping) else None,
             failed_sync_sandbox_ids=list(data.get("failed_sync_sandbox_ids") or []),
+        )
+
+
+@dataclass(slots=True)
+class VlanServiceGrant:
+    id: str
+    org_id: str
+    vlan_id: str
+    target_sandbox_id: str
+    target_port: int
+    protocol: str = "tcp"
+    wake_on_connect: bool = True
+    source_sandbox_id: str | None = None
+    target_vlan_ip: str | None = None
+    label: str | None = None
+    created_at: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> VlanServiceGrant:
+        return cls(
+            id=str(data.get("id") or ""),
+            org_id=str(data.get("org_id") or ""),
+            vlan_id=str(data.get("vlan_id") or ""),
+            source_sandbox_id=(
+                str(data["source_sandbox_id"])
+                if data.get("source_sandbox_id") is not None
+                else None
+            ),
+            target_sandbox_id=str(data.get("target_sandbox_id") or ""),
+            target_vlan_ip=(
+                str(data["target_vlan_ip"])
+                if data.get("target_vlan_ip") is not None
+                else None
+            ),
+            target_port=int(data.get("target_port", 0) or 0),
+            protocol=str(data.get("protocol") or "tcp"),
+            wake_on_connect=bool(data.get("wake_on_connect", True)),
+            label=str(data["label"]) if data.get("label") is not None else None,
+            created_at=str(data.get("created_at") or ""),
         )
 
 

@@ -141,6 +141,7 @@ from .models import (
     UpstreamProxyConfig,
     VcrEntry,
     VerifyReceiptResult,
+    VlanServiceGrant,
     VlanTailscaleResult,
     VlanView,
     VolumeMountSpec,
@@ -2601,6 +2602,48 @@ class Ring0Client:
         """DELETE /api/v1/vlans/{id}/tailscale."""
         data = self._request("DELETE", f"/vlans/{_quote(id_or_slug)}/tailscale")
         return DisconnectVlanTailscaleResult.from_dict(data or {})
+
+    def list_vlan_grants(self, id_or_slug: str) -> list[VlanServiceGrant]:
+        """GET /api/v1/vlans/{id}/grants."""
+        data = self._request("GET", f"/vlans/{_quote(id_or_slug)}/grants")
+        items = data.get("grants", []) if isinstance(data, Mapping) else data
+        return [VlanServiceGrant.from_dict(item) for item in (items or [])]
+
+    def create_vlan_grant(
+        self,
+        id_or_slug: str,
+        *,
+        target_sandbox_id: str,
+        target_port: int,
+        source_sandbox_id: str | None = None,
+        protocol: str = "tcp",
+        wake_on_connect: bool = True,
+        label: str | None = None,
+    ) -> VlanServiceGrant:
+        """POST /api/v1/vlans/{id}/grants."""
+        payload: dict[str, Any] = {
+            "target_sandbox_id": target_sandbox_id.strip(),
+            "target_port": int(target_port),
+            "protocol": protocol.strip() or "tcp",
+            "wake_on_connect": bool(wake_on_connect),
+        }
+        if source_sandbox_id is not None and source_sandbox_id.strip():
+            payload["source_sandbox_id"] = source_sandbox_id.strip()
+        if label is not None and label.strip():
+            payload["label"] = label.strip()
+        data = self._request("POST", f"/vlans/{_quote(id_or_slug)}/grants", body=payload)
+        raw = data.get("grant") if isinstance(data, Mapping) and "grant" in data else data
+        return VlanServiceGrant.from_dict(raw or {})
+
+    def delete_vlan_grant(self, id_or_slug: str, grant_id: str) -> dict[str, Any]:
+        """DELETE /api/v1/vlans/{id}/grants/{grant_id}."""
+        return dict(
+            self._request(
+                "DELETE",
+                f"/vlans/{_quote(id_or_slug)}/grants/{_quote(grant_id)}",
+            )
+            or {}
+        )
 
     def attach_sandbox_vlan(self, sandbox_id: str, vlan: str) -> Sandbox:
         """POST /api/v1/sandboxes/{id}/vlan."""
