@@ -5837,6 +5837,184 @@ class TestApiParity(unittest.TestCase):
             with self.assertRaises(Ring0Error):
                 self.client.delete_snapshot(bad)
 
+    def test_http_guard_rejects_127_prefix_domains_and_keyless_oidc_exchange(self) -> None:
+        from unittest import mock
+        from ring0_sdk import client as _client_mod
+
+        # Non-loopback hostnames starting with '127.' must be rejected
+        for bad_url in (
+            "http://127.example.com",
+            "http://127.0.0.1.attacker.tld",
+            "http://127.999.0.1",
+        ):
+            with self.assertRaises(Ring0Error) as ctx:
+                Ring0Client(api_url=bad_url, api_key=VALID_KEY)
+            self.assertEqual(ctx.exception.code, "insecure_api_url")
+
+        # True loopback hosts remain permitted
+        for ok_url in ("http://localhost:8080", "http://127.0.0.1:8080", "http://127.0.0.2:8080", "http://[::1]:8080"):
+            c = Ring0Client(api_url=ok_url, api_key=VALID_KEY)
+            self.assertEqual(c.api_url, ok_url)
+
+        # Keyless client over plaintext HTTP must refuse OIDC token exchange without opening a socket
+        keyless = Ring0Client(api_url="http://api.example.com", api_key="")
+        with mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open") as m_open:
+            with self.assertRaises(Ring0Error) as ctx:
+                keyless.exchange_oidc_token(binding_id="oidc-1", token="eyJ.upstream.jwt")
+            self.assertEqual(ctx.exception.code, "insecure_api_url")
+            m_open.assert_not_called()
+
+    def test_tracer_exception_does_not_mask_success_or_api_error(self) -> None:
+        import io
+        from unittest import mock
+        from ring0_sdk import client as _client_mod
+
+        calls: list[str] = []
+
+        def broken_tracer(record: dict[str, Any]) -> None:
+            calls.append(str(record["status"]))
+            raise RuntimeError("tracer sink exploded")
+
+        class _OkResp:
+            status = 200
+
+            def __enter__(self) -> "_OkResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {"id": "sbx-tracer-ok", "name": "ok", "state": "running", "size": "small", "region": "us-east"}
+                ).encode("utf-8")
+
+        traced_client = Ring0Client(
+            api_url="http://127.0.0.1:18080",
+            api_key=VALID_KEY,
+            tracer=broken_tracer,
+        )
+        with mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", return_value=_OkResp()):
+            sbx = traced_client.create_sandbox(name="ok")
+        self.assertEqual(sbx.id, "sbx-tracer-ok")
+        # _finish_span must run at most once
+        self.assertEqual(calls, ["ok"])
+
+        # OTel-like tracer that raises in start_span, set_attribute, record_exception, end, and on_span
+        class _BrokenSpan:
+            def get_span_context(self) -> Any:
+                raise RuntimeError("ctx boom")
+
+            def set_attribute(self, k: str, v: Any) -> None:
+                raise RuntimeError("attr boom")
+
+            def record_exception(self, exc: Exception) -> None:
+                raise RuntimeError("record boom")
+
+            def end(self) -> None:
+                raise RuntimeError("end boom")
+
+        class _BrokenOtelTracer:
+            def start_span(self, name: str, attributes: Any = None) -> _BrokenSpan:
+                return _BrokenSpan()
+
+            def on_span(self, record: dict[str, Any]) -> None:
+                raise RuntimeError("on_span boom")
+
+        otel_client = Ring0Client(
+            api_url="http://127.0.0.1:18080",
+            api_key=VALID_KEY,
+            retry_attempts=1,
+            tracer=_BrokenOtelTracer(),
+        )
+        err_400 = urllib.error.HTTPError(
+            "http://127.0.0.1:18080/api/v1/sandboxes",
+            400,
+            "Bad Request",
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(json.dumps({"error": "bad_request", "message": "real api error"}).encode("utf-8")),
+        )
+        with mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=err_400):
+            with self.assertRaises(Ring0Error) as ctx:
+                otel_client.create_sandbox(name="bad")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(ctx.exception.code, "bad_request")
+
+    def test_http_error_body_read_failure_still_retries_and_wraps_ring0_error(self) -> None:
+        import http.client
+        from unittest import mock
+        from ring0_sdk import client as _client_mod
+
+        class _FailingReadFp:
+            closed = False
+
+            def __init__(self, exc: Exception) -> None:
+                self._exc = exc
+
+            def read(self) -> bytes:
+                raise self._exc
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _OkResp:
+            status = 200
+
+            def __enter__(self) -> "_OkResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps([]).encode("utf-8")
+
+        client = Ring0Client(
+            api_url="http://127.0.0.1:18080",
+            api_key=VALID_KEY,
+            retry_attempts=2,
+            retry_base_secs=0.001,
+        )
+
+        # 503 with IncompleteRead on error body retries and succeeds on attempt 2
+        err_503_inc = urllib.error.HTTPError(
+            "http://127.0.0.1:18080/api/v1/sandboxes",
+            503,
+            "Service Unavailable",
+            hdrs={},  # type: ignore[arg-type]
+            fp=_FailingReadFp(http.client.IncompleteRead(b'{"error":"overloaded"')),  # type: ignore[arg-type]
+        )
+        with (
+            mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=[err_503_inc, _OkResp()]) as m_open,
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=lambda _: None),
+        ):
+            self.assertEqual(client.list_sandboxes(), [])
+        self.assertEqual(m_open.call_count, 2)
+
+        # Final 503 with TimeoutError while reading error body wraps into Ring0Error with status 503
+        err_503_a = urllib.error.HTTPError(
+            "http://127.0.0.1:18080/api/v1/sandboxes",
+            503,
+            "Service Unavailable",
+            hdrs={},  # type: ignore[arg-type]
+            fp=_FailingReadFp(TimeoutError("socket stalled")),  # type: ignore[arg-type]
+        )
+        err_503_b = urllib.error.HTTPError(
+            "http://127.0.0.1:18080/api/v1/sandboxes",
+            503,
+            "Service Unavailable",
+            hdrs={},  # type: ignore[arg-type]
+            fp=_FailingReadFp(ConnectionResetError("reset")),  # type: ignore[arg-type]
+        )
+        with (
+            mock.patch.object(_client_mod._NO_REDIRECT_OPENER, "open", side_effect=[err_503_a, err_503_b]),
+            mock.patch("ring0_sdk.client.time.sleep", side_effect=lambda _: None),
+        ):
+            with self.assertRaises(Ring0Error) as ctx:
+                client.list_sandboxes()
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.code, "http_503")
+
 
 if __name__ == "__main__":
     unittest.main()

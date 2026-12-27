@@ -6,7 +6,9 @@ import base64
 import datetime
 import email.utils
 import http.client
+import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -398,13 +400,19 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_LOGGER = logging.getLogger(__name__)
 
 
 def _is_loopback_host(hostname: str | None) -> bool:
     if not hostname:
         return False
     h = hostname.strip().lower().strip("[]")
-    return h in ("localhost", "127.0.0.1", "::1") or h.startswith("127.")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 class Ring0Client:
@@ -427,12 +435,8 @@ class Ring0Client:
         self.api_url = _normalize_api_base(api_url or os.environ.get("RING0_API_URL", DEFAULT_API_URL))
         self.edge_url = _normalize_edge_base(edge_url or os.environ.get("RING0_EDGE_URL", DEFAULT_EDGE_URL))
         self.api_key = api_key if api_key is not None else os.environ.get("RING0_API_KEY", "")
-        parsed_api = urllib.parse.urlparse(self.api_url)
-        if self.api_key and parsed_api.scheme == "http" and not _is_loopback_host(parsed_api.hostname):
-            raise Ring0Error(
-                f"Refusing to send API key over non-loopback plaintext HTTP URL: {self.api_url}",
-                code="insecure_api_url",
-            )
+        if self.api_key:
+            self._assert_secure_transport("API key")
         self.timeout = timeout
         self.retry_attempts = max(1, int(retry_attempts))
         self.retry_base_secs = max(0.001, float(retry_base_secs))
@@ -440,6 +444,16 @@ class Ring0Client:
         self.otel_enabled = bool(otel_enabled)
         self._traceparent = traceparent
         self._tracer = tracer
+
+    def _assert_secure_transport(self, credential_kind: str = "credentials") -> None:
+        parsed_api = urllib.parse.urlparse(self.api_url)
+        if parsed_api.scheme != "https" and not (
+            parsed_api.scheme == "http" and _is_loopback_host(parsed_api.hostname)
+        ):
+            raise Ring0Error(
+                f"Refusing to send {credential_kind} over non-loopback plaintext HTTP URL: {self.api_url}",
+                code="insecure_api_url",
+            )
 
     def preview_url(self, sandbox_id: str, port: int, subpath: str = "") -> str:
         """Build the Wake-on-HTTP/WebSocket preview URL for a sandbox port."""
@@ -460,6 +474,7 @@ class Ring0Client:
         query: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         auth: bool = True,
+        require_secure_transport: bool = False,
         raw_bytes: bool = False,
         expect_empty: bool = False,
         timeout: float | None = None,
@@ -489,10 +504,19 @@ class Ring0Client:
             req_headers["User-Agent"] = "ring0-sdk-python/0.12.0"  # x-release-please-version
         if auth and self.api_key:
             req_headers["Authorization"] = f"Bearer {self.api_key}"
+        if require_secure_transport or any(k.lower() == "authorization" for k in req_headers):
+            self._assert_secure_transport("OIDC token" if require_secure_transport else "credentials")
 
         explicit_tp_key = next((k for k in req_headers if k.lower() == "traceparent"), None)
         raw_explicit_tp = req_headers[explicit_tp_key] if explicit_tp_key else None
-        configured_tp = self._traceparent() if callable(self._traceparent) else self._traceparent
+        configured_tp: Any = None
+        if callable(self._traceparent):
+            try:
+                configured_tp = self._traceparent()
+            except Exception as trace_exc:
+                _LOGGER.debug("Ignoring traceparent callback error: %s", trace_exc)
+        else:
+            configured_tp = self._traceparent
         candidate_tp = raw_explicit_tp if raw_explicit_tp is not None else configured_tp
         valid_parent_tp = (
             candidate_tp.strip()
@@ -522,12 +546,21 @@ class Ring0Client:
                 try:
                     otel_span = self._tracer.start_span(span_name, attributes=dict(span_attrs))
                 except TypeError:
-                    otel_span = self._tracer.start_span(span_name)
-            span_ctx = (
-                otel_span.get_span_context()
-                if otel_span is not None and hasattr(otel_span, "get_span_context")
-                else None
-            )
+                    try:
+                        otel_span = self._tracer.start_span(span_name)
+                    except Exception as trace_exc:
+                        _LOGGER.debug("Ignoring tracer.start_span error: %s", trace_exc)
+                        otel_span = None
+                except Exception as trace_exc:
+                    _LOGGER.debug("Ignoring tracer.start_span error: %s", trace_exc)
+                    otel_span = None
+            span_ctx = None
+            if otel_span is not None and hasattr(otel_span, "get_span_context"):
+                try:
+                    span_ctx = otel_span.get_span_context()
+                except Exception as trace_exc:
+                    _LOGGER.debug("Ignoring otel_span.get_span_context error: %s", trace_exc)
+                    span_ctx = None
             if span_ctx is not None and getattr(span_ctx, "trace_id", 0) and getattr(span_ctx, "span_id", 0):
                 raw_tid = span_ctx.trace_id
                 raw_sid = span_ctx.span_id
@@ -559,25 +592,38 @@ class Ring0Client:
             if explicit_tp_key is None and active_traceparent:
                 req_headers["traceparent"] = active_traceparent
 
+        span_finished = False
+
         def _finish_span(
             span_status: str,
             http_status: int | None = None,
             result_data: Any = None,
             err_msg: str | None = None,
         ) -> None:
-            if not tracing_active:
+            nonlocal span_finished
+            if not tracing_active or span_finished:
                 return
+            span_finished = True
             if http_status is not None and http_status > 0:
                 span_attrs["http.response.status_code"] = http_status
                 if otel_span is not None and hasattr(otel_span, "set_attribute"):
-                    otel_span.set_attribute("http.response.status_code", http_status)
+                    try:
+                        otel_span.set_attribute("http.response.status_code", http_status)
+                    except Exception as trace_exc:
+                        _LOGGER.debug("Ignoring otel_span.set_attribute error: %s", trace_exc)
             body_sbx = _extract_sandbox_id_from_body(result_data)
             if body_sbx and "ring0.sandbox_id" not in span_attrs:
                 span_attrs["ring0.sandbox_id"] = body_sbx
                 if otel_span is not None and hasattr(otel_span, "set_attribute"):
-                    otel_span.set_attribute("ring0.sandbox_id", body_sbx)
+                    try:
+                        otel_span.set_attribute("ring0.sandbox_id", body_sbx)
+                    except Exception as trace_exc:
+                        _LOGGER.debug("Ignoring otel_span.set_attribute error: %s", trace_exc)
             if otel_span is not None and hasattr(otel_span, "end"):
-                otel_span.end()
+                try:
+                    otel_span.end()
+                except Exception as trace_exc:
+                    _LOGGER.debug("Ignoring otel_span.end error: %s", trace_exc)
             if active_traceparent:
                 record: dict[str, Any] = {
                     "name": span_name,
@@ -592,9 +638,15 @@ class Ring0Client:
                     "error": err_msg,
                 }
                 if callable(self._tracer):
-                    self._tracer(record)
+                    try:
+                        self._tracer(record)
+                    except Exception as trace_exc:
+                        _LOGGER.debug("Ignoring tracer callback error: %s", trace_exc)
                 elif self._tracer is not None and hasattr(self._tracer, "on_span"):
-                    self._tracer.on_span(record)
+                    try:
+                        self._tracer.on_span(record)
+                    except Exception as trace_exc:
+                        _LOGGER.debug("Ignoring tracer.on_span error: %s", trace_exc)
 
         data: bytes | None = None
         if body is not None:
@@ -625,8 +677,17 @@ class Ring0Client:
                 except urllib.error.HTTPError as exc:
                     raw_should_retry = exc.headers.get("Should-Retry") if exc.headers else None
                     raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                    with exc:
-                        raw_err = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+                    raw_err = ""
+                    try:
+                        with exc:
+                            if exc.fp:
+                                raw_err = exc.read().decode("utf-8", errors="replace")
+                    except http.client.IncompleteRead as read_exc:
+                        partial = read_exc.partial
+                        if isinstance(partial, (bytes, bytearray)):
+                            raw_err = bytes(partial).decode("utf-8", errors="replace")
+                    except (OSError, http.client.HTTPException):
+                        raw_err = ""
                     parsed: Any = None
                     try:
                         parsed = json.loads(raw_err) if raw_err else None
@@ -729,7 +790,10 @@ class Ring0Client:
         except Exception as exc:
             err_status = exc.status if isinstance(exc, Ring0Error) else status
             if otel_span is not None and hasattr(otel_span, "record_exception"):
-                otel_span.record_exception(exc)
+                try:
+                    otel_span.record_exception(exc)
+                except Exception as trace_exc:
+                    _LOGGER.debug("Ignoring otel_span.record_exception error: %s", trace_exc)
             _finish_span("error", err_status, None, str(exc))
             raise
 
@@ -4456,5 +4520,11 @@ class Ring0Client:
         payload: dict[str, Any] = {"binding_id": binding_id.strip(), "token": token}
         if ttl_secs is not None:
             payload["ttl_secs"] = int(ttl_secs)
-        data = self._request("POST", "/auth/oidc/exchange", body=payload, auth=False)
+        data = self._request(
+            "POST",
+            "/auth/oidc/exchange",
+            body=payload,
+            auth=False,
+            require_secure_transport=True,
+        )
         return OidcTokenExchangeResult.from_dict(data or {})
