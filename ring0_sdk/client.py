@@ -2178,11 +2178,14 @@ class Ring0Client:
         name: str,
         value: str,
         *,
+        secret_kind: str | None = None,
         description: str | None = None,
         allowed_domains: list[str] | None = None,
     ) -> SecretView:
         """POST /api/v1/secrets."""
         payload: dict[str, Any] = {"name": name, "value": value}
+        if secret_kind is not None:
+            payload["secret_kind"] = secret_kind
         if description is not None:
             payload["description"] = description
         if allowed_domains is not None:
@@ -2200,6 +2203,7 @@ class Ring0Client:
         name: str,
         *,
         value: str | None = None,
+        secret_kind: str | None = None,
         description: str | None = None,
         allowed_domains: list[str] | None = None,
     ) -> SecretView:
@@ -2207,6 +2211,8 @@ class Ring0Client:
         payload: dict[str, Any] = {}
         if value is not None:
             payload["value"] = value
+        if secret_kind is not None:
+            payload["secret_kind"] = secret_kind
         if description is not None:
             payload["description"] = description
         if allowed_domains is not None:

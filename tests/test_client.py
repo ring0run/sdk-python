@@ -6015,6 +6015,76 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 503)
         self.assertEqual(ctx.exception.code, "http_503")
 
+    def test_wave5_typed_credential_engines_secret_kind_and_metadata(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append((method, path, kwargs.get("body")))
+            if method == "POST":
+                return {
+                    "id": "sec-py-w5",
+                    "name": "AWS_S3",
+                    "secret_kind": "aws_sigv4",
+                    "engine_metadata": {
+                        "region": "us-east-1",
+                        "service": "s3",
+                        "block_sts_assume_role": True,
+                    },
+                    "description": "SigV4",
+                    "allowed_domains": ["s3.us-east-1.amazonaws.com"],
+                    "value_preview": "aws_sigv4:us-east-1/s3",
+                    "version": 1,
+                    "created_at": "2026-12-26T00:00:00Z",
+                    "updated_at": "2026-12-26T00:00:00Z",
+                }
+            return {
+                "id": "sec-py-w5",
+                "name": "AWS_S3",
+                "secret_kind": "oci_registry",
+                "engine_metadata": {"registry_host": "ghcr.io"},
+                "description": "OCI",
+                "allowed_domains": ["ghcr.io"],
+                "value_preview": "oci:ghcr.io",
+                "version": 2,
+                "created_at": "2026-12-26T00:00:00Z",
+                "updated_at": "2026-12-26T00:01:00Z",
+            }
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            created = self.client.create_secret(
+                "AWS_S3",
+                '{"access_key_id":"AKIAEXAMPLE","secret_access_key":"secret123","region":"us-east-1","service":"s3"}',
+                secret_kind="aws_sigv4",
+                allowed_domains=["s3.us-east-1.amazonaws.com"],
+            )
+            self.assertEqual(created.secret_kind, "aws_sigv4")
+            self.assertEqual(created.engine_metadata["region"], "us-east-1")
+            self.assertEqual(calls[0][2]["secret_kind"], "aws_sigv4")
+
+            rotated = self.client.rotate_secret(
+                "AWS_S3",
+                value='{"registry_host":"ghcr.io","username":"bot","password_or_token":"pat"}',
+                secret_kind="oci_registry",
+                allowed_domains=["ghcr.io"],
+            )
+            self.assertEqual(rotated.secret_kind, "oci_registry")
+            self.assertEqual(rotated.engine_metadata["registry_host"], "ghcr.io")
+            self.assertEqual(calls[1][2]["secret_kind"], "oci_registry")
+
+        rule = CredentialRule(
+            domain="s3.us-east-1.amazonaws.com",
+            header_name="",
+            placeholder="",
+            secret_ref="secret:AWS_S3",
+            secret_kind="aws_sigv4",
+        )
+        as_dict = rule.to_dict()
+        self.assertEqual(as_dict["secret_kind"], "aws_sigv4")
+        rt = CredentialRule.from_dict(as_dict)
+        self.assertEqual(rt.secret_kind, "aws_sigv4")
+
 
 if __name__ == "__main__":
     unittest.main()

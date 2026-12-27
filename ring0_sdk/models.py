@@ -19,6 +19,7 @@ class CredentialRule:
     forward_url: str = ""
     attach_oidc_token: bool = False
     inject_in_json_body: bool = False
+    secret_kind: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -33,20 +34,23 @@ class CredentialRule:
         }
         if self.inject_in_json_body:
             out["inject_in_json_body"] = True
+        if self.secret_kind:
+            out["secret_kind"] = self.secret_kind
         return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CredentialRule:
         return cls(
             domain=str(data["domain"]),
-            header_name=str(data["header_name"]),
-            placeholder=str(data["placeholder"]),
+            header_name=str(data.get("header_name") or ""),
+            placeholder=str(data.get("placeholder") or ""),
             secret_ref=str(data["secret_ref"]),
             methods=list(data.get("methods") or []),
             path_prefix=str(data.get("path_prefix") or ""),
             forward_url=str(data.get("forward_url") or ""),
             attach_oidc_token=bool(data.get("attach_oidc_token", False)),
             inject_in_json_body=bool(data.get("inject_in_json_body", False)),
+            secret_kind=str(data.get("secret_kind") or ""),
         )
 
 
@@ -2785,9 +2789,13 @@ class SecretView:
     created_at: str
     updated_at: str
     last_used_at: str | None = None
+    secret_kind: str = "static"
+    engine_metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SecretView:
+        raw_meta = data.get("engine_metadata")
+        meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
         return cls(
             id=str(data.get("id", "")),
             name=str(data["name"]),
@@ -2798,6 +2806,8 @@ class SecretView:
             last_used_at=data.get("last_used_at"),
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
+            secret_kind=str(data.get("secret_kind") or "static"),
+            engine_metadata=meta,
         )
 
 
