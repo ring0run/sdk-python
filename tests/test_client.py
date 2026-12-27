@@ -2300,9 +2300,9 @@ class TestApiParity(unittest.TestCase):
             if path == "/auth/me":
                 return {"authenticated": True, "auth_kind": "api_key"}
             if path == "/billing/checkout":
-                return {"url": "https://checkout.stripe.com/s_1", "session_id": "cs_1"}
+                return {"checkout_url": "https://checkout.stripe.com/s_1", "session_id": "cs_1"}
             if path == "/billing/portal":
-                return {"url": "https://billing.stripe.com/p_1"}
+                return {"portal_url": "https://billing.stripe.com/p_1"}
             if path == "/environments":
                 return {"name": "ci-env"}
             if path == "/oauth/grants":
@@ -6084,6 +6084,80 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(as_dict["secret_kind"], "aws_sigv4")
         rt = CredentialRule.from_dict(as_dict)
         self.assertEqual(rt.secret_kind, "aws_sigv4")
+
+    def test_delete_secret_does_not_retry_vault_revocation_pending(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        calls = 0
+
+        def fake_open(req: Any, timeout: float = 0.0) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                body = json.dumps({
+                    "error": "vault_revocation_pending",
+                    "message": "secret 'PROD_KEY' updated in vault, but live policy sync is pending for running sandbox(es) [sbx-1]",
+                }).encode("utf-8")
+                hdrs = email.message.Message()
+                hdrs["Content-Type"] = "application/json"
+                hdrs["Should-Retry"] = "true"
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    503,
+                    "Service Unavailable",
+                    hdrs,
+                    io.BytesIO(body),
+                )
+            body = json.dumps({
+                "error": "not_found",
+                "message": "secret 'PROD_KEY' not found",
+            }).encode("utf-8")
+            hdrs = email.message.Message()
+            hdrs["Content-Type"] = "application/json"
+            raise urllib.error.HTTPError(
+                req.full_url,
+                404,
+                "Not Found",
+                hdrs,
+                io.BytesIO(body),
+            )
+
+        with patch("ring0_sdk.client._NO_REDIRECT_OPENER.open", side_effect=fake_open):
+            with self.assertRaises(Ring0Error) as ctx:
+                self.client.delete_secret("PROD_KEY")
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertEqual(ctx.exception.code, "vault_revocation_pending")
+        self.assertIsInstance(ctx.exception.body, dict)
+        self.assertEqual(ctx.exception.body["error"], "vault_revocation_pending")
+
+    def test_billing_session_url_result_reads_checkout_and_portal_urls_and_rejects_missing(
+        self,
+    ) -> None:
+        from ring0_sdk import BillingSessionUrlResult
+
+        checkout = BillingSessionUrlResult.from_dict(
+            {"checkout_url": "https://checkout.stripe.com/cs_live_1", "session_id": "cs_live_1"}
+        )
+        self.assertEqual(checkout.url, "https://checkout.stripe.com/cs_live_1")
+        self.assertEqual(checkout.session_id, "cs_live_1")
+
+        portal = BillingSessionUrlResult.from_dict(
+            {"portal_url": "https://billing.stripe.com/bps_live_1"}
+        )
+        self.assertEqual(portal.url, "https://billing.stripe.com/bps_live_1")
+        self.assertIsNone(portal.session_id)
+
+        legacy = BillingSessionUrlResult.from_dict({"url": "https://billing.example.com/fallback"})
+        self.assertEqual(legacy.url, "https://billing.example.com/fallback")
+
+        for bad_payload in [{}, {"checkout_url": ""}, {"portal_url": "   "}, {"session_id": "cs_1"}]:
+            with self.assertRaises(ValueError):
+                BillingSessionUrlResult.from_dict(bad_payload)
 
     def test_wave5_credential_packs_and_gha_actor_org_runner_group(self) -> None:
         from unittest.mock import patch

@@ -186,6 +186,7 @@ class Ring0Error(Exception):
 
 
 _RETRYABLE_SERVER_STATUS = frozenset({502, 503, 504})
+_NON_RETRYABLE_ERROR_CODES = frozenset({"vault_revocation_pending"})
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 _DEFAULT_MAX_RETRY_DELAY_SECS = 60.0
 _NUMERIC_RETRY_AFTER_RE = re.compile(r"^\d+(?:\.\d+)?$")
@@ -703,7 +704,17 @@ class Ring0Client:
                     if retry_after_secs is None:
                         retry_after_secs = _parse_retry_after_body(parsed)
 
-                    if should_retry is not False and attempt + 1 < self.retry_attempts:
+                    code = (
+                        str(parsed["error"])
+                        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
+                        else f"http_{exc.code}"
+                    )
+
+                    if (
+                        should_retry is not False
+                        and code not in _NON_RETRYABLE_ERROR_CODES
+                        and attempt + 1 < self.retry_attempts
+                    ):
                         if exc.code == 429 and (
                             retry_after_secs is not None or should_retry is True
                         ):
@@ -723,11 +734,6 @@ class Ring0Client:
                             time.sleep(delay_secs)
                             continue
 
-                    code = (
-                        str(parsed["error"])
-                        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str)
-                        else f"http_{exc.code}"
-                    )
                     msg = (
                         str(parsed["message"])
                         if isinstance(parsed, dict) and isinstance(parsed.get("message"), str)

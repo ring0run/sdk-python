@@ -4345,8 +4345,18 @@ class BillingSessionUrlResult:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> BillingSessionUrlResult:
+        raw_url = (
+            data.get("checkout_url")
+            or data.get("portal_url")
+            or data.get("url")
+        )
+        url = raw_url.strip() if isinstance(raw_url, str) else ""
+        if not url:
+            raise ValueError(
+                "billing session response missing non-empty checkout_url, portal_url, or url"
+            )
         return cls(
-            url=str(data.get("url", "")),
+            url=url,
             session_id=data.get("session_id"),
         )
 
