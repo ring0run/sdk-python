@@ -2380,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                215,
-                f"expected 215 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                216,
+                f"expected 216 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -6084,6 +6084,73 @@ class TestApiParity(unittest.TestCase):
         self.assertEqual(as_dict["secret_kind"], "aws_sigv4")
         rt = CredentialRule.from_dict(as_dict)
         self.assertEqual(rt.secret_kind, "aws_sigv4")
+
+    def test_wave5_credential_packs_and_gha_actor_org_runner_group(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, dict[str, Any]]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append((method, path, dict(kwargs.get("body") or {})))
+            if path == "/credential-packs":
+                return {
+                    "packs": [
+                        {
+                            "id": "github",
+                            "name": "GitHub",
+                            "modes": ["ro", "rw"],
+                            "default_mode": "ro",
+                            "supports_scope": True,
+                            "domains": ["api.github.com", "github.com"],
+                            "env_vars": ["GH_TOKEN", "GITHUB_TOKEN"],
+                            "ready": True,
+                            "source": "github_app",
+                            "examples": ["github:ro", "github:rw"],
+                        }
+                    ]
+                }
+            if path == "/sandboxes":
+                return _sample_sandbox(id="sbx-py-packs")
+            return {
+                "id": "gha-py-w5",
+                "onboarding_scope": "org_runner_group",
+                "runner_group_name": "ring0-ci",
+                "allowed_github_actors": ["alice", "bob"],
+            }
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            disc = self.client.list_credential_packs()
+            self.assertEqual(len(disc.packs), 1)
+            self.assertTrue(disc.packs[0].ready)
+            self.assertEqual(disc.packs[0].source, "github_app")
+
+            self.client.create_sandbox(
+                size="micro",
+                credential_packs=["github:ro:acme/app", "npm:ro", "oci:ro:ghcr.io"],
+            )
+            created = self.client.create_github_actions_integration(
+                {"name": "Py Org CI", "scope": "org", "owner": "acme"},
+                allowed_github_actors=["alice", "bob"],
+                onboarding_scope="org_runner_group",
+                runner_group_name="ring0-ci",
+            )
+            self.assertEqual(created["onboarding_scope"], "org_runner_group")
+            self.client.update_github_actions_integration(
+                "gha-py-w5",
+                {},
+                allowed_github_actors=["alice"],
+                onboarding_scope="org_runner_group",
+                runner_group_name="ring0-ci",
+            )
+
+        self.assertEqual(calls[0][:2], ("GET", "/credential-packs"))
+        self.assertEqual(
+            calls[1][2]["credential_packs"],
+            ["github:ro:acme/app", "npm:ro", "oci:ro:ghcr.io"],
+        )
+        self.assertEqual(calls[2][2]["onboarding_scope"], "org_runner_group")
+        self.assertEqual(calls[2][2]["allowed_github_actors"], ["alice", "bob"])
+        self.assertEqual(calls[3][2]["allowed_github_actors"], ["alice"])
 
 
 if __name__ == "__main__":

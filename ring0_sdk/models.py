@@ -6900,3 +6900,52 @@ class OidcTokenExchangeResult:
             subject=str(data.get("subject", "")),
             scopes=[str(s) for s in (data.get("scopes") or [])],
         )
+
+
+@dataclass
+class CredentialPackDiscoveryItem:
+    id: str
+    name: str
+    modes: list[str]
+    default_mode: str
+    supports_scope: bool
+    domains: list[str]
+    env_vars: list[str]
+    ready: bool
+    source: str
+    examples: list[str]
+    scope_hint: str | None = None
+    source_detail: str | None = None
+    missing_setup_hint: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CredentialPackDiscoveryItem:
+        return cls(
+            id=str(data.get("id", "")),
+            name=str(data.get("name", "")),
+            modes=[str(m) for m in (data.get("modes") or [])],
+            default_mode=str(data.get("default_mode", "ro")),
+            supports_scope=bool(data.get("supports_scope", False)),
+            domains=[str(d) for d in (data.get("domains") or [])],
+            env_vars=[str(e) for e in (data.get("env_vars") or [])],
+            ready=bool(data.get("ready", False)),
+            source=str(data.get("source", "unconfigured")),
+            examples=[str(x) for x in (data.get("examples") or [])],
+            scope_hint=str(data["scope_hint"]) if data.get("scope_hint") is not None else None,
+            source_detail=str(data["source_detail"]) if data.get("source_detail") is not None else None,
+            missing_setup_hint=(
+                str(data["missing_setup_hint"]) if data.get("missing_setup_hint") is not None else None
+            ),
+        )
+
+
+@dataclass
+class CredentialPacksDiscoveryResponse:
+    packs: list[CredentialPackDiscoveryItem]
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CredentialPacksDiscoveryResponse:
+        raw_packs = data.get("packs") if isinstance(data, Mapping) else []
+        return cls(
+            packs=[CredentialPackDiscoveryItem.from_dict(p) for p in (raw_packs or [])],
+        )

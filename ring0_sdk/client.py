@@ -41,6 +41,8 @@ from .models import (
     CancelRaceResult,
     ConsoleOverview,
     CreateCheckpointResult,
+    CredentialPackDiscoveryItem,
+    CredentialPacksDiscoveryResponse,
     DebugArtifact,
     DebugForkResult,
     DebugGhaJobResult,
@@ -904,6 +906,7 @@ class Ring0Client:
         pre_delete_grace_secs: int | None = None,
         env_vars: Mapping[str, str] | None = None,
         secrets: list[str | SandboxSecretAttachSpec | Mapping[str, Any]] | None = None,
+        credential_packs: Sequence[str] | None = None,
         secret_files: list[Mapping[str, Any]] | None = None,
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
@@ -962,6 +965,8 @@ class Ring0Client:
                 else dict(s)
                 for s in secrets
             ]
+        if credential_packs is not None:
+            payload["credential_packs"] = [str(p) for p in credential_packs]
         if secret_files is not None:
             payload["secret_files"] = [dict(f) for f in secret_files]
         if setup_script is not None:
@@ -1026,6 +1031,7 @@ class Ring0Client:
         sleep_ttl_secs: int | None = None,
         env_vars: Mapping[str, str] | None = None,
         secrets: Sequence[str | SandboxSecretAttachSpec | Mapping[str, Any]] | None = None,
+        credential_packs: Sequence[str] | None = None,
         secret_files: list[Mapping[str, Any]] | None = None,
         setup_script: str | None = None,
         ssh_authorized_keys: list[str] | None = None,
@@ -1083,6 +1089,8 @@ class Ring0Client:
                 else dict(s)
                 for s in secrets
             ]
+        if credential_packs is not None:
+            payload["credential_packs"] = [str(p) for p in credential_packs]
         if secret_files is not None:
             payload["secret_files"] = [dict(f) for f in secret_files]
         if setup_script is not None:
@@ -2167,6 +2175,11 @@ class Ring0Client:
     # Encrypted Organization Secrets Vault
     # ------------------------------------------------------------------
 
+    def list_credential_packs(self) -> CredentialPacksDiscoveryResponse:
+        """GET /api/v1/credential-packs."""
+        data = self._request("GET", "/credential-packs")
+        return CredentialPacksDiscoveryResponse.from_dict(data or {})
+
     def list_secrets(self) -> list[SecretView]:
         """GET /api/v1/secrets."""
         data = self._request("GET", "/secrets")
@@ -2969,6 +2982,9 @@ class Ring0Client:
         freeze_ttl_hours: int | None = None,
         allow_public_repos: bool | None = None,
         allow_fork_prs: bool | None = None,
+        allowed_github_actors: Sequence[str] | None = None,
+        onboarding_scope: str | None = None,
+        runner_group_name: str | None = None,
     ) -> dict[str, Any]:
         """POST /api/v1/integrations/github-actions."""
         body = dict(payload)
@@ -2980,6 +2996,12 @@ class Ring0Client:
             body["allow_public_repos"] = bool(allow_public_repos)
         if allow_fork_prs is not None:
             body["allow_fork_prs"] = bool(allow_fork_prs)
+        if allowed_github_actors is not None:
+            body["allowed_github_actors"] = [str(a) for a in allowed_github_actors]
+        if onboarding_scope is not None:
+            body["onboarding_scope"] = str(onboarding_scope)
+        if runner_group_name is not None:
+            body["runner_group_name"] = str(runner_group_name)
         return dict(self._request("POST", "/integrations/github-actions", body=body) or {})
 
     def get_github_actions_integration(self, integration_id: str) -> dict[str, Any]:
@@ -2997,6 +3019,9 @@ class Ring0Client:
         freeze_ttl_hours: int | None = None,
         allow_public_repos: bool | None = None,
         allow_fork_prs: bool | None = None,
+        allowed_github_actors: Sequence[str] | None = None,
+        onboarding_scope: str | None = None,
+        runner_group_name: str | None = None,
     ) -> dict[str, Any]:
         """PATCH /api/v1/integrations/github-actions/{id}."""
         body = dict(payload)
@@ -3008,6 +3033,12 @@ class Ring0Client:
             body["allow_public_repos"] = bool(allow_public_repos)
         if allow_fork_prs is not None:
             body["allow_fork_prs"] = bool(allow_fork_prs)
+        if allowed_github_actors is not None:
+            body["allowed_github_actors"] = [str(a) for a in allowed_github_actors]
+        if onboarding_scope is not None:
+            body["onboarding_scope"] = str(onboarding_scope)
+        if runner_group_name is not None:
+            body["runner_group_name"] = str(runner_group_name)
         return dict(
             self._request(
                 "PATCH",
@@ -3271,6 +3302,9 @@ class Ring0Client:
         cache_snapshot_id: str | None = None,
         enable_nested_kvm: bool | None = None,
         runner_group_id: int | None = None,
+        runner_group_name: str | None = None,
+        onboarding_scope: str | None = None,
+        allowed_github_actors: Sequence[str] | None = None,
         runner_version: str | None = None,
         auto_terminate_on_complete: bool | None = None,
         allow_public_repos: bool | None = None,
@@ -3298,6 +3332,12 @@ class Ring0Client:
             payload["enable_nested_kvm"] = bool(enable_nested_kvm)
         if runner_group_id is not None:
             payload["runner_group_id"] = int(runner_group_id)
+        if runner_group_name is not None:
+            payload["runner_group_name"] = str(runner_group_name)
+        if onboarding_scope is not None:
+            payload["onboarding_scope"] = str(onboarding_scope)
+        if allowed_github_actors is not None:
+            payload["allowed_github_actors"] = [str(a) for a in allowed_github_actors]
         if runner_version is not None:
             payload["runner_version"] = runner_version
         if auto_terminate_on_complete is not None:
