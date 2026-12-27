@@ -25,6 +25,7 @@ from .models import (
     ApiKeySelfView,
     ApiKeyUsageView,
     ApiKeyView,
+    ApprovalLease,
     AuditLogRecord,
     AuthorityFactExtractor,
     AuthorityFixtureGrant,
@@ -139,6 +140,7 @@ from .models import (
     TestSlackApprovalsResult,
     TestUpstreamProxyResult,
     UpstreamProxyConfig,
+    UserPasskey,
     VcrEntry,
     VerifyReceiptResult,
     VlanServiceGrant,
@@ -1757,14 +1759,40 @@ class Ring0Client:
         *,
         approved: bool,
         reason: str = "",
+        lease_duration: str | None = None,
+        passkey_assertion: Mapping[str, Any] | None = None,
     ) -> ResolveApprovalResult:
         """POST /api/v1/sandboxes/{id}/approvals/{approval_id}."""
+        payload: dict[str, Any] = {"approved": bool(approved), "reason": reason}
+        if lease_duration is not None:
+            payload["lease_duration"] = lease_duration
+        if passkey_assertion is not None:
+            payload["passkey_assertion"] = dict(passkey_assertion)
         data = self._request(
             "POST",
             f"/sandboxes/{_quote(sandbox_id)}/approvals/{_quote(approval_id)}",
-            body={"approved": bool(approved), "reason": reason},
+            body=payload,
         )
         return ResolveApprovalResult.from_dict(data)
+
+    def list_approval_leases(self, sandbox_id: str) -> list[ApprovalLease]:
+        """GET /api/v1/sandboxes/{id}/approval-leases."""
+        data = self._request(
+            "GET",
+            f"/sandboxes/{_quote(sandbox_id)}/approval-leases",
+            retry=True,
+        )
+        items = data.get("leases", []) if isinstance(data, Mapping) else (data or [])
+        return [ApprovalLease.from_dict(item) for item in items]
+
+    def revoke_approval_lease(self, sandbox_id: str, lease_id: str) -> ApprovalLease:
+        """DELETE /api/v1/sandboxes/{id}/approval-leases/{lease_id}."""
+        data = self._request(
+            "DELETE",
+            f"/sandboxes/{_quote(sandbox_id)}/approval-leases/{_quote(lease_id)}",
+        )
+        raw = data.get("lease", data) if isinstance(data, Mapping) else {}
+        return ApprovalLease.from_dict(raw)
 
     # ------------------------------------------------------------------
     # On-Demand Virtual Desktop & Computer Use
@@ -4587,6 +4615,57 @@ class Ring0Client:
             f"/auth/oidc-trust-bindings/{_quote(binding_id, 'binding_id')}",
             expect_empty=True,
         )
+
+    def list_passkeys(self) -> list[UserPasskey]:
+        """GET /api/v1/auth/passkeys"""
+        data = self._request("GET", "/auth/passkeys", retry=True)
+        items = data.get("passkeys", []) if isinstance(data, Mapping) else (data or [])
+        return [UserPasskey.from_dict(item) for item in items]
+
+    def start_passkey_registration(self, *, label: str = "") -> dict[str, Any]:
+        """POST /api/v1/auth/passkeys/register/start"""
+        body: dict[str, Any] = {}
+        if label:
+            body["label"] = label
+        return dict(self._request("POST", "/auth/passkeys/register/start", body=body) or {})
+
+    def finish_passkey_registration(
+        self,
+        *,
+        challenge_id: str,
+        credential: Mapping[str, Any],
+        label: str = "",
+    ) -> UserPasskey:
+        """POST /api/v1/auth/passkeys/register/finish"""
+        data = self._request(
+            "POST",
+            "/auth/passkeys/register/finish",
+            body={
+                "challenge_id": challenge_id,
+                "label": label,
+                "credential": dict(credential),
+            },
+        )
+        raw = data.get("passkey", data) if isinstance(data, Mapping) else {}
+        return UserPasskey.from_dict(raw)
+
+    def delete_passkey(self, passkey_id: str) -> dict[str, Any]:
+        """DELETE /api/v1/auth/passkeys/{id}"""
+        return dict(
+            self._request("DELETE", f"/auth/passkeys/{_quote(passkey_id, 'passkey_id')}") or {}
+        )
+
+    def start_passkey_step_up(
+        self,
+        *,
+        approval_id: str,
+        sandbox_id: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/auth/passkeys/step-up/start"""
+        body: dict[str, Any] = {"approval_id": approval_id}
+        if sandbox_id:
+            body["sandbox_id"] = sandbox_id
+        return dict(self._request("POST", "/auth/passkeys/step-up/start", body=body) or {})
 
     def exchange_oidc_token(
         self,

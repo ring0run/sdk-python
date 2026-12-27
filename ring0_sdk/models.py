@@ -151,6 +151,8 @@ class ApprovalRule:
     webhook_url: str = ""
     timeout_secs: int = 300
     hibernate_after_secs: int = 0
+    require_passkey: bool = False
+    allowed_lease_durations: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -163,6 +165,10 @@ class ApprovalRule:
         }
         if self.hibernate_after_secs:
             out["hibernate_after_secs"] = int(self.hibernate_after_secs)
+        if self.require_passkey:
+            out["require_passkey"] = True
+        if self.allowed_lease_durations:
+            out["allowed_lease_durations"] = list(self.allowed_lease_durations)
         return out
 
     @classmethod
@@ -175,6 +181,8 @@ class ApprovalRule:
             webhook_url=str(data.get("webhook_url") or ""),
             timeout_secs=int(data.get("timeout_secs", 300)),
             hibernate_after_secs=int(data.get("hibernate_after_secs", 0)),
+            require_passkey=bool(data.get("require_passkey", False)),
+            allowed_lease_durations=list(data.get("allowed_lease_durations") or []),
         )
 
 
@@ -2187,6 +2195,78 @@ class NetworkPolicyResult:
 
 
 @dataclass(slots=True)
+class UserPasskey:
+    id: str
+    user_id: str
+    org_id: str
+    credential_id: str
+    label: str
+    algorithm: str
+    sign_count: int
+    created_at: str
+    last_used_at: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> UserPasskey:
+        return cls(
+            id=str(data["id"]),
+            user_id=str(data.get("user_id", "")),
+            org_id=str(data.get("org_id", "")),
+            credential_id=str(data.get("credential_id", "")),
+            label=str(data.get("label", "")),
+            algorithm=str(data.get("algorithm", "")),
+            sign_count=int(data.get("sign_count", 0)),
+            created_at=str(data.get("created_at", "")),
+            last_used_at=data.get("last_used_at"),
+        )
+
+
+@dataclass(slots=True)
+class ApprovalLease:
+    lease_id: str
+    sandbox_id: str
+    org_id: str
+    rule_id: str
+    host: str
+    method: str
+    path_prefix: str
+    duration_secs: int
+    created_at: str
+    expires_at: str
+    granted_by: str
+    passkey_verified: bool
+    active: bool
+    remaining_secs: int
+    passkey_id: str | None = None
+    approval_id: str | None = None
+    revoked_at: str | None = None
+    revoked_by: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ApprovalLease:
+        return cls(
+            lease_id=str(data["lease_id"]),
+            sandbox_id=str(data.get("sandbox_id", "")),
+            org_id=str(data.get("org_id", "")),
+            rule_id=str(data.get("rule_id", "")),
+            host=str(data.get("host", "")),
+            method=str(data.get("method", "")),
+            path_prefix=str(data.get("path_prefix", "/")),
+            duration_secs=int(data.get("duration_secs", 0)),
+            created_at=str(data.get("created_at", "")),
+            expires_at=str(data.get("expires_at", "")),
+            granted_by=str(data.get("granted_by", "")),
+            passkey_verified=bool(data.get("passkey_verified", False)),
+            passkey_id=data.get("passkey_id"),
+            approval_id=data.get("approval_id"),
+            revoked_at=data.get("revoked_at"),
+            revoked_by=data.get("revoked_by"),
+            active=bool(data.get("active", False)),
+            remaining_secs=int(data.get("remaining_secs", 0)),
+        )
+
+
+@dataclass(slots=True)
 class PendingApproval:
     approval_id: str
     sandbox_id: str
@@ -2198,6 +2278,8 @@ class PendingApproval:
     sandbox_name: str | None = None
     hibernate_after_secs: int = 0
     hibernated: bool = False
+    require_passkey: bool = False
+    allowed_lease_durations: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PendingApproval:
@@ -2212,6 +2294,8 @@ class PendingApproval:
             created_unix=int(data.get("created_unix", 0)),
             hibernate_after_secs=int(data.get("hibernate_after_secs", 0)),
             hibernated=bool(data.get("hibernated", False)),
+            require_passkey=bool(data.get("require_passkey", False)),
+            allowed_lease_durations=list(data.get("allowed_lease_durations") or []),
         )
 
 
@@ -2222,15 +2306,24 @@ class ResolveApprovalResult:
     approved: bool
     woke_sandbox: bool = False
     wake_ms: int | None = None
+    passkey_verified: bool = False
+    passkey_id: str | None = None
+    lease_duration: str = "single"
+    lease: ApprovalLease | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ResolveApprovalResult:
+        raw_lease = data.get("lease")
         return cls(
             resolved=bool(data.get("resolved", False)),
             approval_id=str(data.get("approval_id", "")),
             approved=bool(data.get("approved", False)),
             woke_sandbox=bool(data.get("woke_sandbox", False)),
             wake_ms=int(data["wake_ms"]) if data.get("wake_ms") is not None else None,
+            passkey_verified=bool(data.get("passkey_verified", False)),
+            passkey_id=data.get("passkey_id"),
+            lease_duration=str(data.get("lease_duration", "single")),
+            lease=ApprovalLease.from_dict(raw_lease) if isinstance(raw_lease, Mapping) else None,
         )
 
 

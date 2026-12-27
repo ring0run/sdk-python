@@ -2380,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                219,
-                f"expected 219 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                223,
+                f"expected 223 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -6242,6 +6242,154 @@ class TestApiParity(unittest.TestCase):
             self.assertEqual(deleted["grant_id"], "vgr-py-1")
 
         self.assertEqual(len(calls), 4)
+
+
+    def test_wave5_passkeys_and_bounded_approval_leases(self) -> None:
+        from unittest.mock import patch
+
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_request(method: str, path: str, **kwargs: Any) -> Any:
+            calls.append((method, path, kwargs.get("body")))
+            if method == "GET" and path == "/auth/passkeys":
+                return {
+                    "passkeys": [
+                        {
+                            "id": "pk_1",
+                            "user_id": "u1",
+                            "org_id": "o1",
+                            "credential_id": "cid1",
+                            "label": "Touch ID",
+                            "algorithm": "ES256",
+                            "sign_count": 1,
+                            "created_at": "2026-12-26T00:00:00Z",
+                        }
+                    ]
+                }
+            if method == "POST" and path == "/auth/passkeys/register/start":
+                return {"challenge_id": "wac_1", "options": {"challenge": "abc"}}
+            if method == "POST" and path == "/auth/passkeys/register/finish":
+                return {
+                    "passkey": {
+                        "id": "pk_1",
+                        "user_id": "u1",
+                        "org_id": "o1",
+                        "credential_id": "cid1",
+                        "label": "Touch ID",
+                        "algorithm": "ES256",
+                        "sign_count": 1,
+                        "created_at": "2026-12-26T00:00:00Z",
+                    }
+                }
+            if method == "POST" and path == "/auth/passkeys/step-up/start":
+                return {"challenge_id": "wac_2", "approval_id": "apr-1", "options": {"challenge": "def"}}
+            if method == "DELETE" and path == "/auth/passkeys/pk_1":
+                return {"deleted": True, "id": "pk_1"}
+            if method == "POST" and path == "/sandboxes/sbx-1/approvals/apr-1":
+                return {
+                    "resolved": True,
+                    "approval_id": "apr-1",
+                    "approved": True,
+                    "passkey_verified": True,
+                    "passkey_id": "pk_1",
+                    "lease_duration": "10m",
+                    "lease": {
+                        "lease_id": "als_1",
+                        "sandbox_id": "sbx-1",
+                        "org_id": "o1",
+                        "rule_id": "r1",
+                        "host": "api.stripe.com",
+                        "method": "POST",
+                        "path_prefix": "/v1/payouts",
+                        "duration_secs": 600,
+                        "created_at": "2026-12-26T00:00:00Z",
+                        "expires_at": "2026-12-26T00:10:00Z",
+                        "granted_by": "user:u1",
+                        "passkey_verified": True,
+                        "active": True,
+                        "remaining_secs": 600,
+                    },
+                }
+            if method == "GET" and path == "/sandboxes/sbx-1/approval-leases":
+                return {
+                    "sandbox_id": "sbx-1",
+                    "leases": [
+                        {
+                            "lease_id": "als_1",
+                            "sandbox_id": "sbx-1",
+                            "org_id": "o1",
+                            "rule_id": "r1",
+                            "host": "api.stripe.com",
+                            "method": "POST",
+                            "path_prefix": "/v1/payouts",
+                            "duration_secs": 600,
+                            "created_at": "2026-12-26T00:00:00Z",
+                            "expires_at": "2026-12-26T00:10:00Z",
+                            "granted_by": "user:u1",
+                            "passkey_verified": True,
+                            "active": True,
+                            "remaining_secs": 595,
+                        }
+                    ],
+                }
+            if method == "DELETE" and path == "/sandboxes/sbx-1/approval-leases/als_1":
+                return {
+                    "revoked": True,
+                    "lease": {
+                        "lease_id": "als_1",
+                        "sandbox_id": "sbx-1",
+                        "org_id": "o1",
+                        "rule_id": "r1",
+                        "host": "api.stripe.com",
+                        "method": "POST",
+                        "path_prefix": "/v1/payouts",
+                        "duration_secs": 600,
+                        "created_at": "2026-12-26T00:00:00Z",
+                        "expires_at": "2026-12-26T00:10:00Z",
+                        "granted_by": "user:u1",
+                        "passkey_verified": True,
+                        "active": False,
+                        "remaining_secs": 0,
+                    },
+                }
+            return {}
+
+        with patch.object(self.client, "_request", side_effect=fake_request):
+            pks = self.client.list_passkeys()
+            self.assertEqual(len(pks), 1)
+            self.assertEqual(pks[0].algorithm, "ES256")
+            reg_start = self.client.start_passkey_registration(label="Touch ID")
+            self.assertEqual(reg_start["challenge_id"], "wac_1")
+            pk_fin = self.client.finish_passkey_registration(
+                challenge_id="wac_1",
+                credential={"id": "cid1"},
+                label="Touch ID",
+            )
+            self.assertEqual(pk_fin.id, "pk_1")
+            step = self.client.start_passkey_step_up(approval_id="apr-1", sandbox_id="sbx-1")
+            self.assertEqual(step["challenge_id"], "wac_2")
+            res = self.client.resolve_approval(
+                "sbx-1",
+                "apr-1",
+                approved=True,
+                lease_duration="10m",
+                passkey_assertion={
+                    "challenge_id": "wac_2",
+                    "credential_id": "cid1",
+                    "clientDataJSON": "cd",
+                    "authenticatorData": "ad",
+                    "signature": "sig",
+                },
+            )
+            self.assertTrue(res.passkey_verified)
+            self.assertIsNotNone(res.lease)
+            leases = self.client.list_approval_leases("sbx-1")
+            self.assertEqual(len(leases), 1)
+            rev = self.client.revoke_approval_lease("sbx-1", "als_1")
+            self.assertFalse(rev.active)
+            deleted = self.client.delete_passkey("pk_1")
+            self.assertTrue(deleted["deleted"])
+        self.assertEqual(calls[4][2]["lease_duration"], "10m")
 
 
 if __name__ == "__main__":
