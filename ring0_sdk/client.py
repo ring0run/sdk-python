@@ -507,7 +507,7 @@ class Ring0Client:
         if headers:
             req_headers.update(headers)
         if not any(k.lower() == "user-agent" for k in req_headers):
-            req_headers["User-Agent"] = "ring0-sdk-python/0.12.0"  # x-release-please-version
+            req_headers["User-Agent"] = "ring0-sdk-python/0.13.0"  # x-release-please-version
         if auth and self.api_key:
             req_headers["Authorization"] = f"Bearer {self.api_key}"
         if require_secure_transport or any(k.lower() == "authorization" for k in req_headers):
