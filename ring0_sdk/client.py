@@ -174,6 +174,7 @@ class Ring0Error(Exception):
         path: str | None = None,
         retry_after_secs: float | None = None,
         should_retry: bool | None = None,
+        request_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -183,6 +184,7 @@ class Ring0Error(Exception):
         self.path = path
         self.retry_after_secs = retry_after_secs
         self.should_retry = should_retry
+        self.request_id = request_id
 
 
 _RETRYABLE_SERVER_STATUS = frozenset({502, 503, 504})
@@ -270,6 +272,21 @@ def _parse_should_retry_header(value: str | None) -> bool | None:
     if trimmed == "false":
         return False
     return None
+
+
+def _parse_request_id_header(headers: Any) -> str | None:
+    if not headers:
+        return None
+    raw = (
+        headers.get("X-Request-Id")
+        or headers.get("x-request-id")
+        or headers.get("Request-Id")
+        or headers.get("request-id")
+    )
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    return trimmed or None
 
 
 def _parse_retry_after_header(value: str | None, *, now: float | None = None) -> float | None:
@@ -672,17 +689,20 @@ class Ring0Client:
 
         status = 0
         payload = b""
+        resp_request_id: str | None = None
         try:
             for attempt in range(self.retry_attempts):
                 req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
                 try:
                     with _NO_REDIRECT_OPENER.open(req, timeout=eff_timeout) as resp:
                         status = resp.status
+                        resp_request_id = _parse_request_id_header(getattr(resp, "headers", None))
                         payload = resp.read()
                     break
                 except urllib.error.HTTPError as exc:
                     raw_should_retry = exc.headers.get("Should-Retry") if exc.headers else None
                     raw_retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    err_request_id = _parse_request_id_header(exc.headers)
                     raw_err = ""
                     try:
                         with exc:
@@ -748,6 +768,7 @@ class Ring0Client:
                         path=path,
                         retry_after_secs=retry_after_secs,
                         should_retry=should_retry,
+                        request_id=err_request_id,
                     ) from exc
                 except urllib.error.URLError as exc:
                     raise Ring0Error(
@@ -795,6 +816,7 @@ class Ring0Client:
                     body=payload.decode("utf-8", errors="replace"),
                     method=method,
                     path=path,
+                    request_id=resp_request_id,
                 ) from exc
             _finish_span("ok", status, decoded)
             return decoded

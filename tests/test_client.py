@@ -6465,6 +6465,70 @@ class TestApiParity(unittest.TestCase):
             self.assertTrue(deleted["deleted"])
         self.assertEqual(calls[4][2]["lease_duration"], "10m")
 
+    def test_ring0_error_populates_request_id_on_429(self) -> None:
+        import io
+        from email.message import Message
+
+        def build_http_err(
+            status_code: int,
+            payload: dict[str, Any],
+            headers: dict[str, str],
+        ) -> urllib.error.HTTPError:
+            hdrs = Message()
+            for k, v in headers.items():
+                hdrs[k] = v
+            return urllib.error.HTTPError(
+                "https://api.test/api/v1/sandboxes/sbx-1/fork",
+                status_code,
+                "Too Many Requests",
+                hdrs,
+                io.BytesIO(json.dumps(payload).encode("utf-8")),
+            )
+
+        client = Ring0Client(api_url="https://api.test", api_key=VALID_KEY, retry_attempts=1)
+        with mock.patch.object(
+            _client_mod._NO_REDIRECT_OPENER,
+            "open",
+            side_effect=[
+                build_http_err(
+                    429,
+                    {
+                        "error": "resource_exhausted",
+                        "message": "compute capacity temporarily unavailable",
+                        "retry_after_secs": 30,
+                    },
+                    {
+                        "X-Request-Id": "req_0123456789abcdef01234567",
+                        "Retry-After": "30",
+                        "Should-Retry": "true",
+                    },
+                )
+            ],
+        ):
+            with self.assertRaises(Ring0Error) as ctx:
+                client.fork_sandbox("sbx-1", name="fork-child")
+        self.assertEqual(ctx.exception.status, 429)
+        self.assertEqual(ctx.exception.code, "resource_exhausted")
+        self.assertEqual(ctx.exception.request_id, "req_0123456789abcdef01234567")
+        self.assertEqual(ctx.exception.retry_after_secs, 30.0)
+        self.assertIs(ctx.exception.should_retry, True)
+
+        with mock.patch.object(
+            _client_mod._NO_REDIRECT_OPENER,
+            "open",
+            side_effect=[
+                build_http_err(
+                    429,
+                    {"error": "rate_limited", "message": "slow down"},
+                    {"Request-Id": "req_fedcba9876543210fedcba98", "Should-Retry": "false"},
+                )
+            ],
+        ):
+            with self.assertRaises(Ring0Error) as ctx_fallback:
+                client.fork_sandbox("sbx-1")
+        self.assertEqual(ctx_fallback.exception.status, 429)
+        self.assertEqual(ctx_fallback.exception.request_id, "req_fedcba9876543210fedcba98")
+
 
 if __name__ == "__main__":
     unittest.main()
