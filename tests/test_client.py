@@ -826,9 +826,32 @@ class Ring0PythonSdkTest(unittest.TestCase):
         self.assertEqual(DEFAULT_API_URL, "https://api.ring0.run")
         self.assertEqual(DEFAULT_EDGE_URL, "https://on.ring0.run")
         self.assertEqual(
-            self.client.preview_url("sbx-1", 8000, "/status"),
-            "https://on.ring0.run/s/sbx-1/8000/status",
+            self.client.preview_url("sbx-1", 8000),
+            "https://sbx-1-8000.on.ring0.run",
         )
+        self.assertEqual(
+            self.client.preview_url("sbx-1", 8000, "/status"),
+            "https://sbx-1-8000.on.ring0.run/status",
+        )
+        self.assertEqual(
+            self.client.preview_url("sbx-1", 8000, "api/health"),
+            "https://sbx-1-8000.on.ring0.run/api/health",
+        )
+        custom_port_edge = Ring0Client(api_url=self.client.api_url, edge_url="https://on.ring0.run:8443", api_key=VALID_KEY)
+        self.assertEqual(
+            custom_port_edge.preview_url("sbx-1", 3000, "/v1"),
+            "https://sbx-1-3000.on.ring0.run:8443/v1",
+        )
+        for local_edge in ("http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "http://10.0.0.5:8080"):
+            local_client = Ring0Client(api_url=self.client.api_url, edge_url=local_edge, api_key=VALID_KEY)
+            self.assertEqual(
+                local_client.preview_url("sbx-1", 8000, "/status"),
+                f"{local_edge}/s/sbx-1/8000/status",
+            )
+        for bad_label in ("SBX-1", "sbx_1", "sbx.evil", "-sbx", "sbx-", "sbx 1", "a" * 60):
+            with self.assertRaises(Ring0Error) as bad_ctx:
+                self.client.preview_url(bad_label, 8000)
+            self.assertEqual(bad_ctx.exception.code, "invalid_argument")
 
         policy = NetworkPolicy(
             outbound="allow",
@@ -4578,6 +4601,99 @@ class TestApiParity(unittest.TestCase):
             self.assertEqual(len(tl.events), 1)
             docs = self.client.ask_docs("keep-awake", limit=3)
             self.assertEqual(docs.results[0].markdown_url, "https://ring0.run/docs/cli.md")
+
+    def test_wake_sandbox_reboot_does_not_retry_on_503_504(self) -> None:
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        retry_client = Ring0Client(
+            api_url=self.client.api_url,
+            api_key=VALID_KEY,
+            retry_attempts=3,
+            retry_base_secs=0.001,
+        )
+
+        # Normal wake retries transient 503 and succeeds on attempt 2.
+        normal_calls = 0
+
+        def fake_open_normal(req: Any, timeout: float = 60.0) -> Any:
+            nonlocal normal_calls
+            normal_calls += 1
+            if normal_calls == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    503,
+                    "Service Unavailable",
+                    hdrs={},
+                    fp=io.BytesIO(b'{"error":"unavailable","message":"transient"}'),
+                )
+
+            class _Resp:
+                status = 200
+                headers: dict[str, str] = {}
+
+                def read(self) -> bytes:
+                    return json.dumps(
+                        {
+                            "sandbox": {
+                                "id": "sbx-1",
+                                "size": "small",
+                                "region": "us-east",
+                                "state": "running",
+                                "nested_kvm": False,
+                                "generation": 2,
+                                "node_id": "n-1",
+                                "ssh_command": "ring0 ssh sbx-1",
+                                "preview_base_url": "https://sbx-1-8080.on.ring0.run",
+                                "idle_hibernate_secs": 1800,
+                                "hard_ttl_secs": 0,
+                                "ttl_action": "hibernate",
+                                "last_state_change_unix": 0,
+                                "created_at": "2026-12-24T00:00:00Z",
+                            },
+                            "wake_ms": 120,
+                            "generation": 2,
+                        }
+                    ).encode("utf-8")
+
+                def __enter__(self) -> "_Resp":
+                    return self
+
+                def __exit__(self, *args: Any) -> bool:
+                    return False
+
+            return _Resp()
+
+        with patch("ring0_sdk.client._NO_REDIRECT_OPENER.open", side_effect=fake_open_normal):
+            res = retry_client.wake_sandbox("sbx-1")
+        self.assertEqual(normal_calls, 2)
+        self.assertEqual(res.wake_ms, 120)
+
+        # Reboot wake must NOT retry on 503 or 504 to prevent double cold-boots.
+        for status_code in (503, 504):
+            reboot_calls = 0
+
+            def fake_open_reboot(req: Any, timeout: float = 60.0, code: int = status_code) -> Any:
+                nonlocal reboot_calls
+                reboot_calls += 1
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    code,
+                    "Upstream Error",
+                    hdrs={},
+                    fp=io.BytesIO(b'{"error":"upstream_error","message":"gateway timeout"}'),
+                )
+
+            with patch("ring0_sdk.client._NO_REDIRECT_OPENER.open", side_effect=fake_open_reboot):
+                with self.assertRaises(Ring0Error) as ctx:
+                    retry_client.wake_sandbox("sbx-1", reboot=True)
+            self.assertEqual(ctx.exception.status, status_code)
+            self.assertEqual(
+                reboot_calls,
+                1,
+                f"wake_sandbox(reboot=True) must not auto-retry on HTTP {status_code}",
+            )
 
 
     def test_ephemeral_create_fork_and_stop(self) -> None:

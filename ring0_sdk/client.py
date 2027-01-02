@@ -448,6 +448,22 @@ def _is_loopback_host(hostname: str | None) -> bool:
         return False
 
 
+def _is_local_or_ip_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    h = hostname.strip().lower().strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        return False
+
+
+_PREVIEW_SANDBOX_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+
 class Ring0Client:
     """Synchronous zero-dependency Python 3.10+ client for the ring0.run Control Plane API (`/api/v1`)."""
 
@@ -490,12 +506,23 @@ class Ring0Client:
 
     def preview_url(self, sandbox_id: str, port: int, subpath: str = "") -> str:
         """Build the Wake-on-HTTP/WebSocket preview URL for a sandbox port."""
-        safe_sandbox_id = _quote(sandbox_id, "sandbox_id")
+        valid_sandbox_id = _validate_path_segment(sandbox_id, "sandbox_id")
         if not isinstance(port, int) or isinstance(port, bool) or port < 1 or port > 65535:
             raise Ring0Error(f"invalid port: {port}", code="invalid_argument")
         suffix = ""
         if subpath:
             suffix = subpath if subpath.startswith("/") else f"/{subpath}"
+        parsed = urllib.parse.urlparse(self.edge_url)
+        host = parsed.hostname
+        if parsed.scheme and host and not _is_local_or_ip_host(host):
+            if not _PREVIEW_SANDBOX_LABEL_RE.match(valid_sandbox_id) or len(f"{valid_sandbox_id}-{port}") > 63:
+                raise Ring0Error(
+                    f"Invalid sandbox_id for preview subdomain: {sandbox_id!r}",
+                    code="invalid_argument",
+                )
+            authority = f"{host}:{parsed.port}" if parsed.port is not None else host
+            return f"{parsed.scheme}://{valid_sandbox_id}-{port}.{authority}{suffix}"
+        safe_sandbox_id = urllib.parse.quote(valid_sandbox_id, safe="")
         return f"{self.edge_url}/s/{safe_sandbox_id}/{port}{suffix}"
 
     def _request(
@@ -1309,7 +1336,12 @@ class Ring0Client:
         if reboot is not None:
             payload["reboot"] = bool(reboot)
         body = payload if payload else None
-        data = self._request("POST", f"/sandboxes/{_quote(sandbox_id)}/wake", body=body)
+        data = self._request(
+            "POST",
+            f"/sandboxes/{_quote(sandbox_id)}/wake",
+            body=body,
+            retry=not bool(reboot),
+        )
         return WakeResult.from_dict(data)
 
     def get_keep_awake(self, sandbox_id: str) -> KeepAwakeLease:
