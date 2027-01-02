@@ -5,7 +5,43 @@ from __future__ import annotations
 import base64
 import builtins
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping, Sequence
+
+WebhookEvent = Literal[
+    "ready",
+    "hibernated",
+    "woken",
+    "forked",
+    "resized",
+    "stopped",
+    "destroyed",
+    "approval_required",
+    "doom_loop_triggered",
+    "run.completed",
+    "run.failed",
+    "idle_warning",
+    "ttl_expiring",
+    "alarm.firing",
+    "alarm.resolved",
+]
+
+WEBHOOK_EVENTS: tuple[str, ...] = (
+    "ready",
+    "hibernated",
+    "woken",
+    "forked",
+    "resized",
+    "stopped",
+    "destroyed",
+    "approval_required",
+    "doom_loop_triggered",
+    "run.completed",
+    "run.failed",
+    "idle_warning",
+    "ttl_expiring",
+    "alarm.firing",
+    "alarm.resolved",
+)
 
 
 @dataclass(slots=True)
@@ -988,6 +1024,7 @@ class NetworkPolicy:
     outbound: str = "open"
     inbound: str = "ring0-only"
     allow_domains: list[str] = field(default_factory=list)
+    observe_l7_domains: list[str] = field(default_factory=list)
     credentials: list[CredentialRule] = field(default_factory=list)
     l7_rules: list[L7Rule] = field(default_factory=list)
     budgets: list[BudgetRule] = field(default_factory=list)
@@ -1029,6 +1066,8 @@ class NetworkPolicy:
             out["l7_rules"] = [
                 r.to_dict() if isinstance(r, L7Rule) else dict(r) for r in self.l7_rules
             ]
+        if self.observe_l7_domains:
+            out["observe_l7_domains"] = list(self.observe_l7_domains)
         if self.git_rules:
             out["git_rules"] = [
                 g.to_dict() if isinstance(g, GitPushRule) else dict(g) for g in self.git_rules
@@ -1103,6 +1142,7 @@ class NetworkPolicy:
             outbound=str(data.get("outbound", "open")),
             inbound=str(data.get("inbound", "ring0-only")),
             allow_domains=list(data.get("allow_domains") or []),
+            observe_l7_domains=[str(d) for d in (data.get("observe_l7_domains") or [])],
             credentials=[CredentialRule.from_dict(c) for c in (data.get("credentials") or [])],
             l7_rules=[L7Rule.from_dict(r) for r in (data.get("l7_rules") or [])],
             budgets=[BudgetRule.from_dict(b) for b in (data.get("budgets") or [])],
@@ -7094,4 +7134,441 @@ class CredentialPacksDiscoveryResponse:
         raw_packs = data.get("packs") if isinstance(data, Mapping) else []
         return cls(
             packs=[CredentialPackDiscoveryItem.from_dict(p) for p in (raw_packs or [])],
+        )
+
+
+@dataclass(slots=True)
+class AlarmTarget:
+    type: str
+    sandbox_id: str | None = None
+    match_labels: dict[str, str] | None = None
+    exclude_ephemeral: bool | None = None
+
+    @classmethod
+    def sandbox(cls, sandbox_id: str) -> AlarmTarget:
+        return cls(type="sandbox", sandbox_id=sandbox_id)
+
+    @classmethod
+    def labels(cls, match_labels: Mapping[str, str]) -> AlarmTarget:
+        return cls(type="labels", match_labels={str(k): str(v) for k, v in match_labels.items()})
+
+    @classmethod
+    def org(cls, *, exclude_ephemeral: bool = True) -> AlarmTarget:
+        return cls(type="org", exclude_ephemeral=bool(exclude_ephemeral))
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": self.type}
+        if self.type == "sandbox" and self.sandbox_id is not None:
+            out["sandbox_id"] = self.sandbox_id
+        elif self.type == "labels" and self.match_labels is not None:
+            out["match_labels"] = dict(self.match_labels)
+        elif self.type == "org" and self.exclude_ephemeral is not None:
+            out["exclude_ephemeral"] = bool(self.exclude_ephemeral)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmTarget:
+        raw_labels = data.get("match_labels")
+        return cls(
+            type=str(data.get("type", "")),
+            sandbox_id=str(data["sandbox_id"]) if data.get("sandbox_id") is not None else None,
+            match_labels=(
+                {str(k): str(v) for k, v in raw_labels.items()}
+                if isinstance(raw_labels, Mapping)
+                else None
+            ),
+            exclude_ephemeral=(
+                bool(data["exclude_ephemeral"])
+                if data.get("exclude_ephemeral") is not None
+                else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class AlarmCondition:
+    type: str
+    window_secs: int | None = None
+    domains: list[str] | None = None
+    path_prefix: str | None = None
+    require_success: bool | None = None
+    min_requests: int | None = None
+    error_rate_pct: int | None = None
+
+    @classmethod
+    def egress_inactivity(
+        cls,
+        *,
+        window_secs: int | None = None,
+        domains: Sequence[str] | None = None,
+        path_prefix: str | None = None,
+        require_success: bool | None = None,
+    ) -> AlarmCondition:
+        return cls(
+            type="egress_inactivity",
+            window_secs=window_secs,
+            domains=list(domains) if domains is not None else None,
+            path_prefix=path_prefix,
+            require_success=require_success,
+        )
+
+    @classmethod
+    def egress_error_spike(
+        cls,
+        *,
+        window_secs: int | None = None,
+        min_requests: int | None = None,
+        error_rate_pct: int | None = None,
+        domains: Sequence[str] | None = None,
+        path_prefix: str | None = None,
+    ) -> AlarmCondition:
+        return cls(
+            type="egress_error_spike",
+            window_secs=window_secs,
+            min_requests=min_requests,
+            error_rate_pct=error_rate_pct,
+            domains=list(domains) if domains is not None else None,
+            path_prefix=path_prefix,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": self.type}
+        if self.window_secs is not None:
+            out["window_secs"] = int(self.window_secs)
+        if self.domains is not None:
+            out["domains"] = list(self.domains)
+        if self.path_prefix is not None:
+            out["path_prefix"] = self.path_prefix
+        if self.type == "egress_inactivity" and self.require_success is not None:
+            out["require_success"] = bool(self.require_success)
+        if self.type == "egress_error_spike":
+            if self.min_requests is not None:
+                out["min_requests"] = int(self.min_requests)
+            if self.error_rate_pct is not None:
+                out["error_rate_pct"] = int(self.error_rate_pct)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmCondition:
+        raw_domains = data.get("domains")
+        return cls(
+            type=str(data.get("type", "")),
+            window_secs=int(data["window_secs"]) if data.get("window_secs") is not None else None,
+            domains=[str(d) for d in raw_domains] if isinstance(raw_domains, list) else None,
+            path_prefix=str(data["path_prefix"]) if data.get("path_prefix") is not None else None,
+            require_success=(
+                bool(data["require_success"]) if data.get("require_success") is not None else None
+            ),
+            min_requests=(
+                int(data["min_requests"]) if data.get("min_requests") is not None else None
+            ),
+            error_rate_pct=(
+                int(data["error_rate_pct"]) if data.get("error_rate_pct") is not None else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class AlarmEmailConfig:
+    enabled: bool | None = None
+    recipient_mode: str | None = None
+    member_user_ids: list[str] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.enabled is not None:
+            out["enabled"] = bool(self.enabled)
+        if self.recipient_mode is not None:
+            out["recipient_mode"] = self.recipient_mode
+        if self.member_user_ids is not None:
+            out["member_user_ids"] = list(self.member_user_ids)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmEmailConfig:
+        raw_ids = data.get("member_user_ids")
+        return cls(
+            enabled=bool(data["enabled"]) if data.get("enabled") is not None else None,
+            recipient_mode=(
+                str(data["recipient_mode"]) if data.get("recipient_mode") is not None else None
+            ),
+            member_user_ids=[str(uid) for uid in raw_ids] if isinstance(raw_ids, list) else None,
+        )
+
+
+@dataclass(slots=True)
+class AlarmChannels:
+    email: AlarmEmailConfig | Mapping[str, Any] | None = None
+    notify_webhooks: bool | None = None
+    notify_slack: bool | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.email is not None:
+            out["email"] = (
+                self.email.to_dict()
+                if isinstance(self.email, AlarmEmailConfig)
+                else dict(self.email)
+            )
+        if self.notify_webhooks is not None:
+            out["notify_webhooks"] = bool(self.notify_webhooks)
+        if self.notify_slack is not None:
+            out["notify_slack"] = bool(self.notify_slack)
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmChannels:
+        raw_email = data.get("email")
+        return cls(
+            email=AlarmEmailConfig.from_dict(raw_email) if isinstance(raw_email, Mapping) else None,
+            notify_webhooks=(
+                bool(data["notify_webhooks"]) if data.get("notify_webhooks") is not None else None
+            ),
+            notify_slack=(
+                bool(data["notify_slack"]) if data.get("notify_slack") is not None else None
+            ),
+        )
+
+
+@dataclass(slots=True)
+class AlarmWarning:
+    code: str
+    message: str
+    sandbox_id: str | None = None
+    domain: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmWarning:
+        return cls(
+            code=str(data.get("code", "")),
+            message=str(data.get("message", "")),
+            sandbox_id=str(data["sandbox_id"]) if data.get("sandbox_id") is not None else None,
+            domain=str(data["domain"]) if data.get("domain") is not None else None,
+        )
+
+
+@dataclass(slots=True)
+class AlarmInstance:
+    alarm_id: str
+    sandbox_id: str
+    state: str
+    baseline_unix: int
+    last_evaluated_unix: int
+    last_window_requests: int
+    last_window_errors: int
+    updated_at_unix: int
+    sandbox_name: str | None = None
+    sandbox_state: str | None = None
+    last_matching_activity_unix: int | None = None
+    last_error_unix: int | None = None
+    firing_since_unix: int | None = None
+    last_notified_unix: int | None = None
+    not_running_since_unix: int | None = None
+    last_reason: str | None = None
+    last_error_rate_pct: float | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmInstance:
+        return cls(
+            alarm_id=str(data.get("alarm_id", "")),
+            sandbox_id=str(data.get("sandbox_id", "")),
+            sandbox_name=(
+                str(data["sandbox_name"]) if data.get("sandbox_name") is not None else None
+            ),
+            sandbox_state=(
+                str(data["sandbox_state"]) if data.get("sandbox_state") is not None else None
+            ),
+            state=str(data.get("state", "pending_grace")),
+            baseline_unix=int(data.get("baseline_unix", 0)),
+            last_matching_activity_unix=(
+                int(data["last_matching_activity_unix"])
+                if data.get("last_matching_activity_unix") is not None
+                else None
+            ),
+            last_error_unix=(
+                int(data["last_error_unix"]) if data.get("last_error_unix") is not None else None
+            ),
+            firing_since_unix=(
+                int(data["firing_since_unix"])
+                if data.get("firing_since_unix") is not None
+                else None
+            ),
+            last_notified_unix=(
+                int(data["last_notified_unix"])
+                if data.get("last_notified_unix") is not None
+                else None
+            ),
+            not_running_since_unix=(
+                int(data["not_running_since_unix"])
+                if data.get("not_running_since_unix") is not None
+                else None
+            ),
+            last_reason=str(data["last_reason"]) if data.get("last_reason") is not None else None,
+            last_evaluated_unix=int(data.get("last_evaluated_unix", 0)),
+            last_error_rate_pct=(
+                float(data["last_error_rate_pct"])
+                if data.get("last_error_rate_pct") is not None
+                else None
+            ),
+            last_window_requests=int(data.get("last_window_requests", 0)),
+            last_window_errors=int(data.get("last_window_errors", 0)),
+            updated_at_unix=int(data.get("updated_at_unix", 0)),
+        )
+
+
+@dataclass(slots=True)
+class AlarmEvent:
+    id: str
+    alarm_id: str
+    event_type: str
+    reason: str
+    summary: str
+    channels_notified: list[str]
+    created_at_unix: int
+    sandbox_id: str | None = None
+    sandbox_name: str | None = None
+    outage_duration_secs: int | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmEvent:
+        return cls(
+            id=str(data.get("id", "")),
+            alarm_id=str(data.get("alarm_id", "")),
+            sandbox_id=str(data["sandbox_id"]) if data.get("sandbox_id") is not None else None,
+            sandbox_name=(
+                str(data["sandbox_name"]) if data.get("sandbox_name") is not None else None
+            ),
+            event_type=str(data.get("event_type", "")),
+            reason=str(data.get("reason", "")),
+            summary=str(data.get("summary", "")),
+            outage_duration_secs=(
+                int(data["outage_duration_secs"])
+                if data.get("outage_duration_secs") is not None
+                else None
+            ),
+            channels_notified=[str(c) for c in (data.get("channels_notified") or [])],
+            created_at_unix=int(data.get("created_at_unix", 0)),
+        )
+
+
+@dataclass(slots=True)
+class Alarm:
+    id: str
+    org_id: str
+    name: str
+    description: str
+    enabled: bool
+    status: str
+    is_muted: bool
+    target: AlarmTarget
+    condition: AlarmCondition
+    when_not_running: str
+    not_running_grace_secs: int
+    startup_grace_secs: int
+    repeat_interval_secs: int
+    notify_on_resolve: bool
+    channels: AlarmChannels
+    matched_sandboxes: int
+    firing_sandboxes: int
+    created_at_unix: int
+    updated_at_unix: int
+    enabled_at_unix: int
+    muted_until_unix: int | None = None
+    disabled_reason: str | None = None
+    last_matching_activity_unix: int | None = None
+    last_evaluated_unix: int | None = None
+    instances: list[AlarmInstance] = field(default_factory=list)
+    warnings: list[AlarmWarning] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Alarm:
+        raw_target = data.get("target")
+        raw_condition = data.get("condition")
+        raw_channels = data.get("channels")
+        return cls(
+            id=str(data.get("id", "")),
+            org_id=str(data.get("org_id", "")),
+            name=str(data.get("name", "")),
+            description=str(data.get("description", "")),
+            enabled=bool(data.get("enabled", True)),
+            status=str(data.get("status", "ok")),
+            is_muted=bool(data.get("is_muted", False)),
+            muted_until_unix=(
+                int(data["muted_until_unix"]) if data.get("muted_until_unix") is not None else None
+            ),
+            disabled_reason=(
+                str(data["disabled_reason"]) if data.get("disabled_reason") is not None else None
+            ),
+            target=AlarmTarget.from_dict(raw_target if isinstance(raw_target, Mapping) else {}),
+            condition=AlarmCondition.from_dict(
+                raw_condition if isinstance(raw_condition, Mapping) else {}
+            ),
+            when_not_running=str(data.get("when_not_running", "pause")),
+            not_running_grace_secs=int(data.get("not_running_grace_secs", 0)),
+            startup_grace_secs=int(data.get("startup_grace_secs", 0)),
+            repeat_interval_secs=int(data.get("repeat_interval_secs", 0)),
+            notify_on_resolve=bool(data.get("notify_on_resolve", True)),
+            channels=AlarmChannels.from_dict(
+                raw_channels if isinstance(raw_channels, Mapping) else {}
+            ),
+            matched_sandboxes=int(data.get("matched_sandboxes", 0)),
+            firing_sandboxes=int(data.get("firing_sandboxes", 0)),
+            last_matching_activity_unix=(
+                int(data["last_matching_activity_unix"])
+                if data.get("last_matching_activity_unix") is not None
+                else None
+            ),
+            last_evaluated_unix=(
+                int(data["last_evaluated_unix"])
+                if data.get("last_evaluated_unix") is not None
+                else None
+            ),
+            instances=[
+                AlarmInstance.from_dict(item)
+                for item in (data.get("instances") or [])
+                if isinstance(item, Mapping)
+            ],
+            warnings=[
+                AlarmWarning.from_dict(item)
+                for item in (data.get("warnings") or [])
+                if isinstance(item, Mapping)
+            ],
+            created_at_unix=int(data.get("created_at_unix", 0)),
+            updated_at_unix=int(data.get("updated_at_unix", 0)),
+            enabled_at_unix=int(data.get("enabled_at_unix", 0)),
+        )
+
+
+@dataclass(slots=True)
+class AlarmMutationResult:
+    alarm: Alarm
+    warnings: list[AlarmWarning] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmMutationResult:
+        raw_alarm = data.get("alarm", data)
+        return cls(
+            alarm=Alarm.from_dict(raw_alarm if isinstance(raw_alarm, Mapping) else {}),
+            warnings=[
+                AlarmWarning.from_dict(item)
+                for item in (data.get("warnings") or [])
+                if isinstance(item, Mapping)
+            ],
+        )
+
+
+@dataclass(slots=True)
+class AlarmChannelTestResult:
+    channel: str
+    status: str
+    recipients: int
+    detail: str | None = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AlarmChannelTestResult:
+        return cls(
+            channel=str(data.get("channel", "")),
+            status=str(data.get("status", "")),
+            recipients=int(data.get("recipients", 0)),
+            detail=str(data["detail"]) if data.get("detail") is not None else None,
         )

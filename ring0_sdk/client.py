@@ -21,6 +21,16 @@ import uuid
 from typing import Any, Callable, Literal, Mapping, Sequence, overload
 
 from .models import (
+    Alarm,
+    AlarmChannels,
+    AlarmChannelTestResult,
+    AlarmCondition,
+    AlarmEmailConfig,
+    AlarmEvent,
+    AlarmInstance,
+    AlarmMutationResult,
+    AlarmTarget,
+    AlarmWarning,
     ApiKeyRotatedView,
     ApiKeySelfView,
     ApiKeyUsageView,
@@ -3812,6 +3822,165 @@ class Ring0Client:
         """POST /api/v1/observability/otel/test."""
         data = self._request("POST", "/observability/otel/test", body={})
         return OtelTestResult.from_dict(data or {})
+
+    # ------------------------------------------------------------------
+    # Observability Alarms
+    # ------------------------------------------------------------------
+
+    def list_alarms(
+        self,
+        *,
+        sandbox_id: str | None = None,
+        status: str | None = None,
+    ) -> list[Alarm]:
+        """GET /api/v1/alarms."""
+        query: dict[str, Any] = {}
+        if sandbox_id is not None:
+            query["sandbox_id"] = sandbox_id
+        if status is not None:
+            query["status"] = status
+        data = self._request("GET", "/alarms", query=query or None)
+        items = data.get("alarms", []) if isinstance(data, Mapping) else (data or [])
+        return [Alarm.from_dict(item) for item in items if isinstance(item, Mapping)]
+
+    def create_alarm(
+        self,
+        *,
+        name: str,
+        target: AlarmTarget | Mapping[str, Any],
+        condition: AlarmCondition | Mapping[str, Any],
+        description: str | None = None,
+        enabled: bool | None = None,
+        when_not_running: str | None = None,
+        not_running_grace_secs: int | None = None,
+        startup_grace_secs: int | None = None,
+        repeat_interval_secs: int | None = None,
+        notify_on_resolve: bool | None = None,
+        channels: AlarmChannels | Mapping[str, Any] | None = None,
+    ) -> AlarmMutationResult:
+        """POST /api/v1/alarms."""
+        payload: dict[str, Any] = {
+            "name": name,
+            "target": target.to_dict() if isinstance(target, AlarmTarget) else dict(target),
+            "condition": (
+                condition.to_dict() if isinstance(condition, AlarmCondition) else dict(condition)
+            ),
+        }
+        if description is not None:
+            payload["description"] = description
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if when_not_running is not None:
+            payload["when_not_running"] = when_not_running
+        if not_running_grace_secs is not None:
+            payload["not_running_grace_secs"] = int(not_running_grace_secs)
+        if startup_grace_secs is not None:
+            payload["startup_grace_secs"] = int(startup_grace_secs)
+        if repeat_interval_secs is not None:
+            payload["repeat_interval_secs"] = int(repeat_interval_secs)
+        if notify_on_resolve is not None:
+            payload["notify_on_resolve"] = bool(notify_on_resolve)
+        if channels is not None:
+            payload["channels"] = (
+                channels.to_dict() if isinstance(channels, AlarmChannels) else dict(channels)
+            )
+        data = self._request("POST", "/alarms", body=payload)
+        return AlarmMutationResult.from_dict(data if isinstance(data, Mapping) else {})
+
+    def get_alarm(self, alarm_id: str) -> Alarm:
+        """GET /api/v1/alarms/{id}."""
+        data = self._request("GET", f"/alarms/{_quote(alarm_id, 'alarm_id')}")
+        raw = data.get("alarm", data) if isinstance(data, Mapping) else {}
+        return Alarm.from_dict(raw if isinstance(raw, Mapping) else {})
+
+    def update_alarm(
+        self,
+        alarm_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        enabled: bool | None = None,
+        target: AlarmTarget | Mapping[str, Any] | None = None,
+        condition: AlarmCondition | Mapping[str, Any] | None = None,
+        when_not_running: str | None = None,
+        not_running_grace_secs: int | None = None,
+        startup_grace_secs: int | None = None,
+        repeat_interval_secs: int | None = None,
+        notify_on_resolve: bool | None = None,
+        channels: AlarmChannels | Mapping[str, Any] | None = None,
+    ) -> AlarmMutationResult:
+        """PATCH /api/v1/alarms/{id}."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if description is not None:
+            payload["description"] = description
+        if enabled is not None:
+            payload["enabled"] = bool(enabled)
+        if target is not None:
+            payload["target"] = (
+                target.to_dict() if isinstance(target, AlarmTarget) else dict(target)
+            )
+        if condition is not None:
+            payload["condition"] = (
+                condition.to_dict() if isinstance(condition, AlarmCondition) else dict(condition)
+            )
+        if when_not_running is not None:
+            payload["when_not_running"] = when_not_running
+        if not_running_grace_secs is not None:
+            payload["not_running_grace_secs"] = int(not_running_grace_secs)
+        if startup_grace_secs is not None:
+            payload["startup_grace_secs"] = int(startup_grace_secs)
+        if repeat_interval_secs is not None:
+            payload["repeat_interval_secs"] = int(repeat_interval_secs)
+        if notify_on_resolve is not None:
+            payload["notify_on_resolve"] = bool(notify_on_resolve)
+        if channels is not None:
+            payload["channels"] = (
+                channels.to_dict() if isinstance(channels, AlarmChannels) else dict(channels)
+            )
+        data = self._request("PATCH", f"/alarms/{_quote(alarm_id, 'alarm_id')}", body=payload)
+        return AlarmMutationResult.from_dict(data if isinstance(data, Mapping) else {})
+
+    def delete_alarm(self, alarm_id: str) -> None:
+        """DELETE /api/v1/alarms/{id} (204 No Content)."""
+        self._request("DELETE", f"/alarms/{_quote(alarm_id, 'alarm_id')}", expect_empty=True)
+
+    def mute_alarm(self, alarm_id: str, *, duration_secs: int) -> Alarm:
+        """POST /api/v1/alarms/{id}/mute."""
+        data = self._request(
+            "POST",
+            f"/alarms/{_quote(alarm_id, 'alarm_id')}/mute",
+            body={"duration_secs": int(duration_secs)},
+        )
+        raw = data.get("alarm", data) if isinstance(data, Mapping) else {}
+        return Alarm.from_dict(raw if isinstance(raw, Mapping) else {})
+
+    def test_alarm(self, alarm_id: str) -> list[AlarmChannelTestResult]:
+        """POST /api/v1/alarms/{id}/test."""
+        data = self._request("POST", f"/alarms/{_quote(alarm_id, 'alarm_id')}/test", body={})
+        items = data.get("results", []) if isinstance(data, Mapping) else (data or [])
+        return [
+            AlarmChannelTestResult.from_dict(item) for item in items if isinstance(item, Mapping)
+        ]
+
+    def list_alarm_events(
+        self,
+        alarm_id: str,
+        *,
+        limit: int | None = None,
+    ) -> list[AlarmEvent]:
+        """GET /api/v1/alarms/{id}/events."""
+        query: dict[str, Any] = {}
+        if limit is not None:
+            query["limit"] = int(limit)
+        data = self._request(
+            "GET",
+            f"/alarms/{_quote(alarm_id, 'alarm_id')}/events",
+            query=query or None,
+        )
+        items = data.get("events", []) if isinstance(data, Mapping) else (data or [])
+        return [AlarmEvent.from_dict(item) for item in items if isinstance(item, Mapping)]
 
     # ------------------------------------------------------------------
     # Batch Evals

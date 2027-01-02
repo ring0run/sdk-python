@@ -2380,8 +2380,8 @@ class TestApiParity(unittest.TestCase):
                     missing.append(f"{tool['name']} ({op[0]} {op[1]})")
             self.assertEqual(
                 len(catalog["tools"]),
-                223,
-                f"expected 223 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
+                231,
+                f"expected 231 canonical MCP tools in contracts/mcp/tools.json, got {len(catalog['tools'])}",
             )
             self.assertEqual(
                 missing,
@@ -6528,6 +6528,187 @@ class TestApiParity(unittest.TestCase):
                 client.fork_sandbox("sbx-1")
         self.assertEqual(ctx_fallback.exception.status, 429)
         self.assertEqual(ctx_fallback.exception.request_id, "req_fedcba9876543210fedcba98")
+
+    def test_observability_alarms_and_observe_l7_domains(self) -> None:
+        from ring0_sdk import (
+            AlarmChannels,
+            AlarmCondition,
+            AlarmEmailConfig,
+            AlarmTarget,
+            NetworkPolicy,
+            WEBHOOK_EVENTS,
+        )
+
+        self.assertIn("alarm.firing", WEBHOOK_EVENTS)
+        self.assertIn("alarm.resolved", WEBHOOK_EVENTS)
+
+        policy = NetworkPolicy(
+            outbound="allow",
+            allow_domains=["api.anthropic.com"],
+            observe_l7_domains=["api.anthropic.com"],
+        )
+        policy_dict = policy.to_dict()
+        self.assertEqual(policy_dict["observe_l7_domains"], ["api.anthropic.com"])
+        self.assertEqual(
+            NetworkPolicy.from_dict(policy_dict).observe_l7_domains,
+            ["api.anthropic.com"],
+        )
+
+        sample_alarm = {
+            "id": "alm_py_1",
+            "org_id": "org_1",
+            "name": "Inference Heartbeat",
+            "description": "Watch Anthropic egress",
+            "enabled": True,
+            "status": "ok",
+            "is_muted": False,
+            "target": {"type": "sandbox", "sandbox_id": "sbx-1"},
+            "condition": {
+                "type": "egress_inactivity",
+                "window_secs": 86400,
+                "domains": ["api.anthropic.com"],
+                "path_prefix": "/v1/messages",
+                "require_success": True,
+            },
+            "when_not_running": "fire_on_unexpected_stop",
+            "not_running_grace_secs": 300,
+            "startup_grace_secs": 600,
+            "repeat_interval_secs": 0,
+            "notify_on_resolve": True,
+            "channels": {
+                "email": {"enabled": True, "recipient_mode": "org_owners"},
+                "notify_webhooks": True,
+                "notify_slack": False,
+            },
+            "matched_sandboxes": 1,
+            "firing_sandboxes": 0,
+            "last_matching_activity_unix": 1700000500,
+            "last_evaluated_unix": 1700000600,
+            "instances": [
+                {
+                    "alarm_id": "alm_py_1",
+                    "sandbox_id": "sbx-1",
+                    "sandbox_name": "agent-1",
+                    "sandbox_state": "running",
+                    "state": "ok",
+                    "baseline_unix": 1700000000,
+                    "last_matching_activity_unix": 1700000500,
+                    "last_evaluated_unix": 1700000600,
+                    "last_window_requests": 17,
+                    "last_window_errors": 0,
+                    "updated_at_unix": 1700000600,
+                }
+            ],
+            "warnings": [
+                {
+                    "code": "l7_visibility_required",
+                    "message": "Enable observe_l7_domains for api.anthropic.com",
+                    "sandbox_id": "sbx-1",
+                    "domain": "api.anthropic.com",
+                }
+            ],
+            "created_at_unix": 1700000000,
+            "updated_at_unix": 1700000600,
+            "enabled_at_unix": 1700000000,
+        }
+
+        calls: list[tuple[str, str, Any, Any]] = []
+
+        def fake_request(
+            method: str,
+            path: str,
+            *,
+            body: Any = None,
+            query: Any = None,
+            expect_empty: bool = False,
+            **kwargs: Any,
+        ) -> Any:
+            calls.append((method, path, query, body))
+            if method == "GET" and path == "/alarms":
+                return {"alarms": [sample_alarm]}
+            if method == "POST" and path == "/alarms":
+                return {"alarm": sample_alarm, "warnings": sample_alarm["warnings"]}
+            if method == "GET" and path == "/alarms/alm_py_1":
+                return {"alarm": sample_alarm}
+            if method == "PATCH" and path == "/alarms/alm_py_1":
+                updated = dict(sample_alarm, enabled=False, status="disabled")
+                return {"alarm": updated, "warnings": []}
+            if method == "POST" and path == "/alarms/alm_py_1/mute":
+                muted = dict(sample_alarm, is_muted=True, status="muted", muted_until_unix=1700086400)
+                return {"alarm": muted}
+            if method == "POST" and path == "/alarms/alm_py_1/test":
+                return {"results": [{"channel": "email", "status": "sent", "recipients": 3}]}
+            if method == "GET" and path == "/alarms/alm_py_1/events":
+                return {
+                    "events": [
+                        {
+                            "id": "ev_1",
+                            "alarm_id": "alm_py_1",
+                            "sandbox_id": "sbx-1",
+                            "sandbox_name": "agent-1",
+                            "event_type": "resolved",
+                            "reason": "matching_activity_observed",
+                            "summary": "Egress resumed",
+                            "outage_duration_secs": 900,
+                            "channels_notified": ["email"],
+                            "created_at_unix": 1700002000,
+                        }
+                    ]
+                }
+            if method == "DELETE" and path == "/alarms/alm_py_1":
+                self.assertTrue(expect_empty)
+                return None
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        with mock.patch.object(self.client, "_request", side_effect=fake_request):
+            created = self.client.create_alarm(
+                name="Inference Heartbeat",
+                description="Watch Anthropic egress",
+                target=AlarmTarget.sandbox("sbx-1"),
+                condition=AlarmCondition.egress_inactivity(
+                    window_secs=86400,
+                    domains=["api.anthropic.com"],
+                    path_prefix="/v1/messages",
+                    require_success=True,
+                ),
+                when_not_running="fire_on_unexpected_stop",
+                channels=AlarmChannels(
+                    email=AlarmEmailConfig(enabled=True, recipient_mode="org_owners"),
+                    notify_webhooks=True,
+                    notify_slack=False,
+                ),
+            )
+            self.assertEqual(created.alarm.id, "alm_py_1")
+            self.assertEqual(len(created.warnings), 1)
+
+            listed = self.client.list_alarms(sandbox_id="sbx-1", status="ok")
+            self.assertEqual(len(listed), 1)
+            self.assertEqual(listed[0].instances[0].last_window_requests, 17)
+
+            fetched = self.client.get_alarm("alm_py_1")
+            self.assertEqual(fetched.name, "Inference Heartbeat")
+
+            updated = self.client.update_alarm("alm_py_1", enabled=False)
+            self.assertEqual(updated.alarm.status, "disabled")
+
+            muted = self.client.mute_alarm("alm_py_1", duration_secs=86400)
+            self.assertTrue(muted.is_muted)
+
+            test_results = self.client.test_alarm("alm_py_1")
+            self.assertEqual(test_results[0].channel, "email")
+            self.assertEqual(test_results[0].recipients, 3)
+
+            events = self.client.list_alarm_events("alm_py_1", limit=25)
+            self.assertEqual(events[0].event_type, "resolved")
+            self.assertEqual(events[0].outage_duration_secs, 900)
+
+            self.client.delete_alarm("alm_py_1")
+
+        self.assertEqual(calls[0][0:2], ("POST", "/alarms"))
+        self.assertEqual(calls[1], ("GET", "/alarms", {"sandbox_id": "sbx-1", "status": "ok"}, None))
+        self.assertEqual(calls[4], ("POST", "/alarms/alm_py_1/mute", None, {"duration_secs": 86400}))
+        self.assertEqual(calls[6], ("GET", "/alarms/alm_py_1/events", {"limit": 25}, None))
+        self.assertEqual(calls[7][0:2], ("DELETE", "/alarms/alm_py_1"))
 
 
 if __name__ == "__main__":
